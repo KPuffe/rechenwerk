@@ -1,0 +1,7 @@
+# keep Unix line endings for scripts that run on macOS
+*.sh text eol=lf
+*.command text eol=lf
+*.plist text eol=lf
+# binary files
+*.png binary
+*.ico binary

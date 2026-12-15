@@ -1,0 +1,22 @@
+So entsteht die Mac-Version (einmalig, auf einem Mac)
+====================================================
+
+Eine Mac-App kann nur auf einem Mac gebaut werden. Das dauert etwa 10–15 Minuten:
+
+1. Den Ordner "app" auf den Mac kopieren (z. B. per USB-Stick).
+   Die Unterordner "target" und "dist" werden dafür nicht gebraucht.
+2. Das Programm "Terminal" öffnen (Programme > Dienstprogramme > Terminal).
+3. Nacheinander eingeben (jeweils mit Enter bestätigen):
+
+     xcode-select --install
+     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+     source "$HOME/.cargo/env"
+
+4. "cd " tippen (mit Leerzeichen), den Ordner "app" aus dem Finder ins Terminal ziehen,
+   Enter drücken – und dann eingeben:
+
+     bash macos/build_mac.sh
+
+5. Fertig ist:  app/dist/Rechnungswerk-1.0.0.dmg
+   Darin: Rechnungswerk.app (auf "Programme" ziehen = installieren) und ein fertiger
+   Ordner "Portabel (USB-Stick)". Die App läuft auf Apple-Silicon- und Intel-Macs ab macOS 11.

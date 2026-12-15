@@ -1,0 +1,17 @@
+Rechnungswerk – portable Version für Windows
+============================================
+
+So geht's:
+1. Den ganzen Ordner "Rechnungswerk" auf den USB-Stick (oder in einen beliebigen Ordner) kopieren.
+2. "Rechnungswerk.exe" doppelt anklicken. Eine Installation ist nicht nötig.
+
+Wo liegt was?
+- Daten       -> Ordner "Daten" neben dem Programm (wird beim ersten Speichern angelegt)
+- Dokumente   -> Ordner "Dokumente" neben dem Programm (PDF, E-Rechnungen, Listen, Sicherungen)
+Auf dem PC selbst wird nichts gespeichert. Der Laufwerksbuchstabe des Sticks darf sich ändern.
+
+Hinweise:
+- Die Datei portable.txt nicht löschen – sie schaltet den portablen Modus ein.
+- Windows kann beim ersten Start "Der Computer wurde durch Windows geschützt" anzeigen,
+  weil das Programm nicht signiert ist. Dann "Weitere Informationen" > "Trotzdem ausführen".
+- Den Stick erst abziehen, wenn das Programm beendet ist.

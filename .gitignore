@@ -1,0 +1,24 @@
+# build output
+/target/
+/installer/target/
+/dist/
+
+# local test and working folders
+/portable/
+/shots/
+*.rar
+*.zip
+*.dmg
+
+# personal data must never be published
+daten.json
+Daten/
+Dokumente/
+Sicherungen/
+
+# editor / system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp

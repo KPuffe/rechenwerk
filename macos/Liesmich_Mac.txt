@@ -1,0 +1,17 @@
+Rechnungswerk für macOS
+=======================
+
+Auf dem Mac installieren:
+  "Rechnungswerk.app" auf "Programme" ziehen.
+  Beim ersten Start: Rechtsklick auf Rechnungswerk > "Öffnen" > "Öffnen"
+  (macOS fragt einmal nach, weil das Programm nicht bei Apple registriert ist).
+  Daten:      ~/Library/Application Support/Rechnungswerk
+  Dokumente:  ~/Dokumente/Rechnungswerk
+
+Portabel nutzen (USB-Stick):
+  Den Ordner "Portabel (USB-Stick)/Rechnungswerk" auf den Stick kopieren
+  und die Liesmich-Datei darin beachten.
+
+Daten von Windows übernehmen:
+  Unter Windows "Daten sichern" ausführen und die Sicherung am Mac über
+  "Daten sichern > Wiederherstellen" einlesen.
