@@ -40,6 +40,10 @@ pub fn sample_db() -> Db {
         letzte_sicherung: String::new(),
         sicherung_erinnern: false,
         sicherung_tage: 7,
+        bank: vec![],
+        bank_cols: vec![],
+        col_widths: Default::default(),
+        update_repo: crate::update::DEFAULT_REPO.into(),
     };
 
     let people: [(&str, &str, &str, &str, &str, &str, &str, &str); 24] = [
@@ -201,7 +205,7 @@ pub fn sample_db() -> Db {
     }
     db.documents.reverse();
 
-    for (i, (t, ein, b)) in [("Bareinnahme Kleinauftrag", true, 120.0), ("Büromaterial", false, 23.8), ("Tanken", false, 65.4), ("Barverkauf Lasur", true, 35.58)].iter().enumerate() {
+    for (i, (t, ein, b, kto)) in [("Bareinnahme Kleinauftrag", true, 120.0, "8400"), ("Büromaterial", false, 23.8, "4930"), ("Tanken", false, 65.4, "4530"), ("Barverkauf Lasur", true, 35.58, "8400")].iter().enumerate() {
         let id = db.new_id();
         db.cash.push(CashEntry {
             id,
@@ -213,12 +217,13 @@ pub fn sample_db() -> Db {
             nummer: i as u32 + 1,
             bearbeiter: "Max Mustermann".into(),
             kasse: "Standardkasse".into(),
-            konto: String::new(),
+            konto: kto.to_string(),
+            beleg: String::new(),
         });
     }
     for (i, (l, k, b)) in [("Holzgroßhandel Mitte", "Material", 1240.0), ("Werkzeug Express", "Werkzeug", 389.0), ("Telefonanbieter", "Telefon", 39.99), ("Versicherung", "Versicherung", 210.0)].iter().enumerate() {
         let id = db.new_id();
-        db.expenses.push(Expense { id, datum: d(year, 10, 3 + i as u32 * 6), lieferant: l.to_string(), kategorie: k.to_string(), beschreibung: String::new(), brutto: *b, mwst: 19.0, bezahlt: i % 2 == 0 });
+        db.expenses.push(Expense { id, datum: d(year, 10, 3 + i as u32 * 6), lieferant: l.to_string(), kategorie: k.to_string(), beschreibung: String::new(), brutto: *b, mwst: 19.0, bezahlt: i % 2 == 0, beleg: String::new(), konto: String::new() });
     }
     db
 }

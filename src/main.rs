@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod bank;
 mod editor;
 mod fibu;
 mod finance;
 mod kit;
+mod konten;
+mod belege;
 mod mail;
 mod lists;
 mod models;
@@ -15,6 +18,7 @@ mod sample;
 mod settings;
 mod start;
 mod tabs;
+mod update;
 mod zugferd;
 
 use egui::{pos2, vec2, Color32, Context, Rect, Ui};
@@ -126,8 +130,12 @@ pub struct App {
     pub payment_dlg: Option<PaymentDlg>,
     pub status_dlg: Option<(u64, DocStatus, String)>,
     pub cash_form: pages::CashForm,
+    pub belege: belege::Viewer,
+    pub bank: bank::BankView,
+    pub upd: update::UpdateState,
     pub dun: Option<pages::DunState>,
     pub exp_form: (String, String, String, String, bool),
+    pub exp: finance::ExpEdit,
     pub stats_year: i32,
     pub fibu_months: u16,
     pub fibu_excel: bool,
@@ -350,8 +358,12 @@ impl App {
             payment_dlg: None,
             status_dlg: None,
             cash_form: pages::CashForm::new(),
+            belege: Default::default(),
+            bank: Default::default(),
+            upd: Default::default(),
             dun: None,
             exp_form: (fmt_date(today()), String::new(), String::new(), String::new(), true),
+            exp: Default::default(),
             stats_year: 2026.max(year),
             fibu_months: 0xfff,
             fibu_excel: true,
@@ -380,6 +392,7 @@ impl App {
             frame: 0,
         };
         app.logo_input = app.db.company.logo_path.clone();
+        cc.egui_ctx.data_mut(|d| d.insert_temp(kit::colw_key(), app.db.col_widths.clone()));
         // developer aid: start on another page (used for picture checks)
         if let Ok(s) = std::env::var("RW_START") {
             let first_inv = app.db.documents.iter().find(|d| d.typ == DocType::Rechnung).cloned();
@@ -405,6 +418,41 @@ impl App {
                 "vorlagen" => app.screen = Screen::Templates,
                 "stats" => app.screen = Screen::Stats,
                 "kasse" => app.screen = Screen::Cashbook,
+                "ausgaben" => app.screen = Screen::Expenses,
+                "updates" => app.upd.open = true,
+                "bank" => {
+                    cc.egui_ctx.set_embed_viewports(std::env::var("RW_EMBED").map(|v| v != "0").unwrap_or(true));
+                    app.bank.open = true;
+                    if let Ok(f) = std::env::var("RW_BANKCSV") {
+                        if let Ok(txs) = std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| bank::parse_csv(&b)) {
+                            bank::merge(&mut app.db, txs);
+                        }
+                        app.bank.sel = if std::env::var("RW_BANKSEL").is_ok() {
+                            app.db.bank.iter().find(|t| t.betrag < 0.0).map(|t| t.id)
+                        } else {
+                            app.db.bank.iter().find(|t| bank::suggest(&app.db, t).is_some()).map(|t| t.id)
+                        };
+                    }
+                }
+                "kalender" => {
+                    app.screen = Screen::Cashbook;
+                    cc.egui_ctx.memory_mut(|m| m.open_popup(egui::Id::new(("kalender", "cash_date"))));
+                }
+                "kasse_edit" => {
+                    app.screen = Screen::Cashbook;
+                    if let Some(c) = app.db.cash.iter().find(|c| !c.einnahme).cloned() {
+                        app.cash_form.load(&c);
+                    }
+                }
+                "belege" => {
+                    // the receipt window drawn inside the main window so the picture check sees it
+                    cc.egui_ctx.set_embed_viewports(std::env::var("RW_EMBED").map(|v| v != "0").unwrap_or(true));
+                    app.screen = Screen::Cashbook;
+                    app.belege.open = true;
+                    if let Ok(f) = std::env::var("RW_BELEG") {
+                        app.belege.sel = Some(f);
+                    }
+                }
                 "fibu" => app.screen = Screen::Fibu,
                 "mahn" => app.screen = Screen::Dunning,
                 "mahn_schreiben" => {
@@ -414,6 +462,10 @@ impl App {
                     }
                 }
                 "sichern" => app.screen = Screen::Backup,
+                "standard" => {
+                    app.screen = Screen::Company;
+                    app.company_page = 3;
+                }
                 "nummern" => {
                     app.screen = Screen::Company;
                     app.company_page = 4;
@@ -468,6 +520,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if app.persist {
+            update::cleanup();
         }
         if app.persist && !app.data_path.exists() {
             app.save();
@@ -557,17 +612,22 @@ impl App {
         }
     }
 
-    pub fn export_pdf(&mut self, ctx: &Context, doc: &Document, open: bool) -> Option<PathBuf> {
+    /// The finished PDF of a document; invoices and credit notes become ZUGFeRD e-invoices
+    /// (PDF/A-3 with factur-x.xml).
+    pub fn doc_pdf_bytes(&self, doc: &Document) -> Vec<u8> {
         let pages = render::layout(doc, &self.db.company, &render::Opts { logo: true, summe: true, template: false });
-        // invoices and credit notes become ZUGFeRD e-invoices (PDF/A-3 with factur-x.xml)
-        let bytes = if matches!(doc.typ, DocType::Rechnung | DocType::Gutschrift) {
+        if matches!(doc.typ, DocType::Rechnung | DocType::Gutschrift) {
             let buyer = doc.kunde_id.and_then(|id| self.db.contact(id)).cloned();
             let (xml, _) = zugferd::cii_xml(doc, &self.db.company, buyer.as_ref());
             zugferd::pdf_a3(&pages, self.logo_img.as_ref(), &self.db.company.firmenname, &xml, &doc.betreff, &self.db.company.firmenname)
                 .unwrap_or_else(|_| render::pdf(&pages, self.logo_img.as_ref(), &self.db.company.firmenname))
         } else {
             render::pdf(&pages, self.logo_img.as_ref(), &self.db.company.firmenname)
-        };
+        }
+    }
+
+    pub fn export_pdf(&mut self, ctx: &Context, doc: &Document, open: bool) -> Option<PathBuf> {
+        let bytes = self.doc_pdf_bytes(doc);
         let name = format!("{}.pdf", doc.betreff.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_"));
         let path = self.doc_dir(doc.typ).join(name);
         match std::fs::write(&path, bytes) {
@@ -659,16 +719,6 @@ impl App {
             });
             self.show_about = open;
         }
-        if self.show_modules {
-            let mut open = true;
-            egui::Window::new("Zusatzmodule & Upgrades").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.label("Alle Module dieser Version sind bereits enthalten:");
-                for m in ["Dokumente (Angebot bis Bestellung)", "Kunden, Lieferanten, Spediteure", "Artikel", "Offene Posten & Mahnungen", "Wiederholungen", "Umsatzstatistik", "Kassenbuch & Ausgaben", "Provisionen", "FiBu-Export (CSV)"] {
-                    ui.label(format!("✔ {}", m));
-                }
-            });
-            self.show_modules = open;
-        }
         if let Some((msg, what)) = self.confirm.clone() {
             let answer = yes_no_prompt(ctx, &msg);
             let yes = answer == 1;
@@ -753,6 +803,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        fit_window(ctx);
         self.sync_logo(ctx);
         if !self.reminded {
             self.reminded = true;
@@ -795,10 +846,6 @@ impl eframe::App for App {
             }
             match footer(ui) {
                 Some(0) => self.show_help = true,
-                Some(1) => {
-                    let e = self.db.company.email.clone();
-                    self.toast(ui.ctx(), format!("Ihre Absenderadresse: {}", e));
-                }
                 Some(2) => self.show_about = true,
                 _ => {}
             }
@@ -806,11 +853,20 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.print_dialog(ctx);
         self.mail_dialog(ctx);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(kit::colw_save_key())).unwrap_or(false) {
+            if let Some(m) = ctx.data(|d| d.get_temp::<kit::ColWidths>(kit::colw_key())) {
+                self.db.col_widths = m;
+                self.save();
+            }
+        }
+        self.belege_window(ctx);
+        self.bank_window(ctx);
+        self.update_window(ctx);
 
         if let Some(path) = self.screenshot.clone() {
             self.frame += 1;
             ctx.request_repaint();
-            if self.frame == 120 {
+            if self.frame == std::env::var("RW_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(120) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
             let shot = ctx.input(|i| {
@@ -830,8 +886,44 @@ impl eframe::App for App {
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            if self.frame > 600 {
+            if self.frame > std::env::var("RW_SHOT_FRAME").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(120) + 480 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Picture checks only: RW_CLICK="x,y;x,y" clicks at these points (one every 40 frames).
+    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+        if self.screenshot.is_none() {
+            return;
+        }
+        let Ok(spec) = std::env::var("RW_CLICK") else { return };
+        // "x,y" clicks, "x,y,dx" drags sideways by dx
+        let pts: Vec<(egui::Pos2, f32)> = spec
+            .split(';')
+            .filter_map(|p| {
+                let v: Vec<f32> = p.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                if v.len() < 2 {
+                    return None;
+                }
+                Some((egui::pos2(v[0], v[1]), v.get(2).copied().unwrap_or(0.0)))
+            })
+            .collect();
+        for (i, (p, dx)) in pts.iter().enumerate() {
+            let f = 40 + i as u32 * 40;
+            let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            if self.frame == f - 2 {
+                raw.events.push(egui::Event::PointerMoved(*p));
+            } else if *dx == 0.0 {
+                if self.frame == f || self.frame == f + 1 {
+                    raw.events.push(btn(*p, self.frame == f));
+                }
+            } else if self.frame == f {
+                raw.events.push(btn(*p, true));
+            } else if self.frame > f && self.frame <= f + 10 {
+                raw.events.push(egui::Event::PointerMoved(*p + egui::vec2(dx * (self.frame - f) as f32 / 10.0, 0.0)));
+            } else if self.frame == f + 12 {
+                raw.events.push(btn(*p + egui::vec2(*dx, 0.0), false));
             }
         }
     }
@@ -921,6 +1013,24 @@ fn setup_style(ctx: &Context) {
     });
 }
 
+/// Window size at start (centred on the screen).
+const START_SIZE: [f32; 2] = [1600.0, 920.0];
+static FIT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once the screen size is known: if the window does not fit, open it full screen (maximised).
+fn fit_window(ctx: &Context) {
+    use std::sync::atomic::Ordering;
+    if FIT_DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(mon) = ctx.input(|i| i.viewport().monitor_size) else { return };
+    FIT_DONE.store(true, Ordering::Relaxed);
+    // leave room for the title bar and the taskbar / menu bar
+    if mon.x < START_SIZE[0] + 20.0 || mon.y < START_SIZE[1] + 90.0 {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
@@ -938,10 +1048,11 @@ fn main() -> eframe::Result<()> {
             vp = vp.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     } else {
-        vp = vp.with_inner_size([1600.0, 920.0]).with_maximized(true);
+        vp = vp.with_inner_size(START_SIZE);
     }
     #[allow(unused_mut)]
-    let mut options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport: vp, centered: screenshot.is_none(), ..Default::default() };
+    FIT_DONE.store(screenshot.is_some(), std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
         options.event_loop_builder = Some(Box::new(|b| {

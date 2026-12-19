@@ -6,6 +6,7 @@
 //!   druckvorlagen/vorlagen.json  company data, text blocks, reminder texts, colours
 //!   logo/<file>                  the company logo picture
 //!   artikelbilder/<id>_<file>    pictures of the articles
+//!   belege/<file>                scanned receipts of the receipt folder
 //!   info.txt                     when and with which program the backup was made
 use crate::kit::*;
 use crate::models::*;
@@ -72,6 +73,11 @@ pub fn write_backup(db: &Db, target: &Path) -> Result<(), String> {
             put(&mut zip, &format!("artikelbilder/{}_{}", a.id, safe_name(&a.bild)), &b)?;
         }
     }
+    for name in crate::belege::list_files() {
+        if let Ok(b) = std::fs::read(crate::belege::path(&name)) {
+            put(&mut zip, &format!("belege/{}", name), &b)?;
+        }
+    }
     let info = format!(
         "{} – Datensicherung\r\nErstellt: {}\r\nKunden/Lieferanten: {}\r\nArtikel: {}\r\nDokumente: {}\r\nKassenbuchungen: {}\r\n",
         crate::APP_NAME,
@@ -92,6 +98,7 @@ struct Loaded {
     templates: Option<Templates>,
     logo: Option<(String, Vec<u8>)>,
     pictures: Vec<(u64, String, Vec<u8>)>,
+    belege: Vec<(String, Vec<u8>)>,
 }
 
 fn read_backup(path: &Path) -> Result<Loaded, String> {
@@ -99,11 +106,11 @@ fn read_backup(path: &Path) -> Result<Loaded, String> {
     if path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false) {
         let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let db: Db = serde_json::from_str(&s).map_err(|_| "Die Datei ist keine gültige Sicherung.".to_string())?;
-        return Ok(Loaded { db: Some(db), templates: None, logo: None, pictures: vec![] });
+        return Ok(Loaded { db: Some(db), templates: None, logo: None, pictures: vec![], belege: vec![] });
     }
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(f).map_err(|_| "Die Datei ist keine gültige Sicherung (ZIP).".to_string())?;
-    let mut out = Loaded { db: None, templates: None, logo: None, pictures: vec![] };
+    let mut out = Loaded { db: None, templates: None, logo: None, pictures: vec![], belege: vec![] };
     for i in 0..zip.len() {
         let mut e = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = e.name().to_string();
@@ -115,6 +122,10 @@ fn read_backup(path: &Path) -> Result<Loaded, String> {
             out.templates = serde_json::from_slice(&buf).ok();
         } else if let Some(f) = name.strip_prefix("logo/") {
             out.logo = Some((f.to_string(), buf));
+        } else if let Some(f) = name.strip_prefix("belege/") {
+            if !f.is_empty() && !f.contains(['/', '\\']) {
+                out.belege.push((f.to_string(), buf));
+            }
         } else if let Some(f) = name.strip_prefix("artikelbilder/") {
             if let Some((id, file)) = f.split_once('_') {
                 if let Ok(id) = id.parse() {
@@ -374,6 +385,7 @@ impl App {
                 self.db.documents = src.documents.clone();
                 self.db.cash = src.cash.clone();
                 self.db.expenses = src.expenses.clone();
+                self.db.bank = src.bank.clone();
                 self.db.kasse_anfang = src.kasse_anfang;
                 self.db.notizen = src.notizen.clone();
                 self.db.next_id = self.db.next_id.max(src.next_id);
@@ -385,6 +397,13 @@ impl App {
                         if let Some(a) = self.db.articles.iter_mut().find(|a| a.id == *id) {
                             a.bild = p.display().to_string();
                         }
+                    }
+                }
+                if !loaded.belege.is_empty() {
+                    let bd = crate::belege::dir();
+                    let _ = std::fs::create_dir_all(&bd);
+                    for (file, bytes) in &loaded.belege {
+                        let _ = std::fs::write(bd.join(file), bytes);
                     }
                 }
                 parts.push("Daten");
