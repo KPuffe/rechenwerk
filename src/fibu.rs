@@ -109,7 +109,17 @@ impl Cell {
 // ------------------------------------------------------------------------------------------------
 // accounts
 
+/// Booking account of an expense: its own account, else the suggestion from the category.
+/// Returns the number and whether it was suggested automatically.
+pub fn expense_account(skr: u8, e: &Expense) -> (u32, bool) {
+    match e.konto.trim().parse::<u32>() {
+        Ok(n) => (n, false),
+        Err(_) => (Accounts::new(skr).expense(&e.kategorie), true),
+    }
+}
+
 pub struct Accounts {
+    skr: u8,
     pub bank: u32,
     pub kasse: u32,
     erl19: u32,
@@ -132,9 +142,9 @@ pub const SKR: [&str; 2] = ["SKR 03", "SKR 04"];
 impl Accounts {
     pub fn new(skr: u8) -> Self {
         if skr == 1 {
-            Accounts { bank: 1800, kasse: 1600, erl19: 4400, erl7: 4300, erl0: 4185, igl: 4125, aufwand: 6850, ware: 5400, buero: 6815, miete: 6310, kfz: 6530, telefon: 6805, werbung: 6600, reise: 6650, porto: 6800 }
+            Accounts { skr, bank: 1800, kasse: 1600, erl19: 4400, erl7: 4300, erl0: 4185, igl: 4125, aufwand: 6850, ware: 5400, buero: 6815, miete: 6310, kfz: 6530, telefon: 6805, werbung: 6600, reise: 6650, porto: 6800 }
         } else {
-            Accounts { bank: 1200, kasse: 1000, erl19: 8400, erl7: 8300, erl0: 8195, igl: 8125, aufwand: 4980, ware: 3400, buero: 4930, miete: 4210, kfz: 4530, telefon: 4920, werbung: 4600, reise: 4660, porto: 4910 }
+            Accounts { skr, bank: 1200, kasse: 1000, erl19: 8400, erl7: 8300, erl0: 8195, igl: 8125, aufwand: 4980, ware: 3400, buero: 4930, miete: 4210, kfz: 4530, telefon: 4920, werbung: 4600, reise: 4660, porto: 4910 }
         }
     }
     fn revenue(&self, rate: f64, doc: Option<&Document>) -> u32 {
@@ -172,6 +182,9 @@ impl Accounts {
         }
     }
     fn name(&self, k: u32) -> &'static str {
+        if let Some(n) = crate::konten::name(self.skr, k) {
+            return n;
+        }
         match k {
             _ if k == self.bank => "Bank",
             _ if k == self.kasse => "Kasse",
@@ -228,6 +241,24 @@ fn parts(doc: &Document) -> Vec<(f64, f64, f64)> {
     }
     let taxes = doc.taxes();
     base.into_iter().map(|(k, b)| (k as f64 / 100.0, round2(b), taxes.get(&k).copied().unwrap_or(0.0))).collect()
+}
+
+fn safe_file(s: &str) -> String {
+    s.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// file of an outgoing invoice inside the export folder
+fn invoice_file(d: &Document) -> String {
+    format!("Ausgangsrechnungen/{} {}.pdf", invoice_kind(d), safe_file(&d.number_text()))
+}
+
+/// file of a linked receipt inside the export folder ("" when no receipt is linked)
+fn receipt_file(beleg: &str, file: &str) -> String {
+    if file.trim().is_empty() {
+        String::new()
+    } else {
+        format!("Belege/{} {}", beleg, safe_file(file))
+    }
 }
 
 fn debitor(db: &Db, doc: &Document) -> u32 {
@@ -369,7 +400,7 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
     // ---- B: bookings
     let mut used: BTreeMap<u32, &'static str> = BTreeMap::new();
     let mut buch: Vec<Vec<Cell>> = vec![];
-    let mut book = |used: &mut BTreeMap<u32, &'static str>, datum: NaiveDate, beleg: &str, text: &str, betrag: f64, soll: u32, haben: u32, mark: String, rate: f64, steuer: f64, zuordnung: &str| {
+    let mut book = |used: &mut BTreeMap<u32, &'static str>, datum: NaiveDate, beleg: &str, text: &str, betrag: f64, soll: u32, haben: u32, mark: String, rate: f64, steuer: f64, zuordnung: &str, datei: &str| {
         if betrag.abs() < 0.005 {
             return;
         }
@@ -394,6 +425,7 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
             t(if rate > 0.0 { format!("{} %", fmt_rate(rate)) } else { String::new() }),
             n(steuer),
             t(zuordnung),
+            t(datei),
         ]);
     };
     for d in &invoices {
@@ -402,10 +434,10 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
         let who = if d.adresse.firma.is_empty() { d.adresse.name.clone() } else { d.adresse.firma.clone() };
         for (rate, base, tax) in parts(d) {
             let text = format!("{} {} {}", if s < 0.0 { "Gutschrift" } else { "Rechnung" }, d.number_text(), who);
-            book(&mut used, d.datum, &d.number_text(), &text, s * (base + tax), deb, acc.revenue(rate, Some(d)), tax_mark(rate, true, Some(d)), rate, s * tax, "");
+            book(&mut used, d.datum, &d.number_text(), &text, s * (base + tax), deb, acc.revenue(rate, Some(d)), tax_mark(rate, true, Some(d)), rate, s * tax, "", &invoice_file(d));
             if d.status == DocStatus::Storniert {
                 let text = format!("Storno {} {}", d.number_text(), who);
-                book(&mut used, d.datum, &format!("ST{}", d.number_text()), &text, -s * (base + tax), deb, acc.revenue(rate, Some(d)), tax_mark(rate, true, Some(d)), rate, -s * tax, &d.number_text());
+                book(&mut used, d.datum, &format!("ST{}", d.number_text()), &text, -s * (base + tax), deb, acc.revenue(rate, Some(d)), tax_mark(rate, true, Some(d)), rate, -s * tax, &d.number_text(), &invoice_file(d));
             }
         }
     }
@@ -416,7 +448,7 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
         if d.status != DocStatus::Storniert {
             for (dt, betrag, _) in payments(d).into_iter().filter(|p| per.has(p.0)) {
                 let text = format!("Zahlung {} {}", d.number_text(), who);
-                book(&mut used, dt, &d.number_text(), &text, s * betrag, acc.bank, deb, String::new(), 0.0, 0.0, &d.number_text());
+                book(&mut used, dt, &d.number_text(), &text, s * betrag, acc.bank, deb, String::new(), 0.0, 0.0, &d.number_text(), "");
             }
         }
     }
@@ -425,21 +457,23 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
         let beleg = format!("A{}", e.id);
         let tax = e.brutto - e.brutto / (1.0 + e.mwst / 100.0);
         let text = format!("{} {}", e.kategorie, e.lieferant).trim().to_string();
-        book(&mut used, e.datum, &beleg, &text, e.brutto, acc.expense(&e.kategorie), k, tax_mark(e.mwst, false, None), e.mwst, tax, "");
+        let datei = receipt_file(&beleg, &e.beleg);
+        book(&mut used, e.datum, &beleg, &text, e.brutto, e.konto.trim().parse().unwrap_or(acc.expense(&e.kategorie)), k, tax_mark(e.mwst, false, None), e.mwst, tax, "", &datei);
         if e.bezahlt {
-            book(&mut used, e.datum, &beleg, &format!("Zahlung {}", text), e.brutto, k, acc.bank, String::new(), 0.0, 0.0, &beleg);
+            book(&mut used, e.datum, &beleg, &format!("Zahlung {}", text), e.brutto, k, acc.bank, String::new(), 0.0, 0.0, &beleg, &datei);
         }
     }
     for c in db.cash.iter().filter(|c| per.has(c.datum)) {
         let beleg = if c.nummer > 0 { format!("K{}", c.nummer) } else { format!("K{}", c.id) };
         let tax = c.betrag - c.betrag / (1.0 + c.mwst / 100.0);
         let own: Option<u32> = c.konto.trim().parse().ok();
+        let datei = receipt_file(&beleg, &c.beleg);
         if c.einnahme {
             let gk = own.unwrap_or(acc.revenue(c.mwst, None));
-            book(&mut used, c.datum, &beleg, &c.text, c.betrag, acc.kasse, gk, tax_mark(c.mwst, true, None), c.mwst, tax, "");
+            book(&mut used, c.datum, &beleg, &c.text, c.betrag, acc.kasse, gk, tax_mark(c.mwst, true, None), c.mwst, tax, "", &datei);
         } else {
             let gk = own.unwrap_or(acc.expense(&c.text));
-            book(&mut used, c.datum, &beleg, &c.text, c.betrag, gk, acc.kasse, tax_mark(c.mwst, false, None), c.mwst, tax, "");
+            book(&mut used, c.datum, &beleg, &c.text, c.betrag, gk, acc.kasse, tax_mark(c.mwst, false, None), c.mwst, tax, "", &datei);
         }
     }
     buch.sort_by(|a, b| match (&a[0], &b[0]) {
@@ -528,7 +562,7 @@ pub fn build(db: &Db, per: Period) -> Vec<Sheet> {
         Sheet { name: "Positionen", header: vec!["Belegnummer", "Rechnungsnummer", "Art", "Datum", "Pos", "Artikelnummer", "Bezeichnung", "Beschreibung", "Menge", "Einheit", "Einzelpreis", "Rabatt %", "Steuersatz", "Netto"], rows: pos },
         Sheet {
             name: "Buchungssätze",
-            header: vec!["Buchungsdatum", "Belegnummer", "Buchungstext", "Betrag", "Soll-Konto", "Haben-Konto", "Konto", "Gegenkonto", "S/H", "USt-Kennzeichen", "Steuersatz", "Steuerbetrag", "Zuordnung"],
+            header: vec!["Buchungsdatum", "Belegnummer", "Buchungstext", "Betrag", "Soll-Konto", "Haben-Konto", "Konto", "Gegenkonto", "S/H", "USt-Kennzeichen", "Steuersatz", "Steuerbetrag", "Zuordnung", "Belegdatei"],
             rows: buch,
         },
         Sheet { name: "Zahlungszuordnungen", header: vec!["Zahlungsdatum", "Betrag", "Belegnummer", "Rechnungsnummer", "Personenkonto", "Partner", "Belegbetrag", "Restbetrag", "Status", "Finanzkonto", "Hinweis"], rows: zahl },
@@ -655,21 +689,74 @@ pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the folder "FiBu-Export <year>" with one CSV per sheet and the Excel workbook.
-pub fn export(db: &Db, per: Period, excel: bool, dir: &Path) -> Result<std::path::PathBuf, String> {
+/// Writes the folder "FiBu-Export <period>" with one CSV per sheet, the Excel workbook,
+/// the linked receipts of the period ("Belege") and the outgoing invoices ("Ausgangsrechnungen").
+pub fn export(db: &Db, per: Period, excel: bool, dir: &Path, invoice_pdf: &dyn Fn(&Document) -> Vec<u8>) -> Result<std::path::PathBuf, String> {
     let sheets = build(db, per);
     let folder = dir.join(format!("FiBu-Export {}", per.label()));
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     for (i, sh) in sheets.iter().enumerate() {
         std::fs::write(folder.join(format!("{:02} {}.csv", i + 1, sh.name)), csv_text(sh, excel)).map_err(|e| e.to_string())?;
     }
-    let info = format!(
+
+    // outgoing invoices and credit notes of the period as PDF (e-invoice)
+    let mut n_inv = 0;
+    let invoices: Vec<&Document> = db.documents.iter().filter(|d| matches!(d.typ, DocType::Rechnung | DocType::Gutschrift) && per.has(d.datum)).collect();
+    if !invoices.is_empty() {
+        let ad = folder.join("Ausgangsrechnungen");
+        std::fs::create_dir_all(&ad).map_err(|e| e.to_string())?;
+        for d in invoices {
+            std::fs::write(folder.join(invoice_file(d)), invoice_pdf(d)).map_err(|e| e.to_string())?;
+            n_inv += 1;
+        }
+    }
+
+    // receipts linked to the bookings of the period
+    let mut wanted: Vec<(String, String, String)> = vec![]; // (target, source file, booking)
+    for c in db.cash.iter().filter(|c| per.has(c.datum) && !c.beleg.trim().is_empty()) {
+        let beleg = if c.nummer > 0 { format!("K{}", c.nummer) } else { format!("K{}", c.id) };
+        wanted.push((receipt_file(&beleg, &c.beleg), c.beleg.clone(), format!("Kasse {} vom {}", beleg, c.datum.format("%d.%m.%Y"))));
+    }
+    for e in db.expenses.iter().filter(|e| per.has(e.datum) && !e.beleg.trim().is_empty()) {
+        let beleg = format!("A{}", e.id);
+        wanted.push((receipt_file(&beleg, &e.beleg), e.beleg.clone(), format!("Ausgabe {} {} vom {}", beleg, e.lieferant, e.datum.format("%d.%m.%Y"))));
+    }
+    let mut n_bel = 0;
+    let mut missing = vec![];
+    if !wanted.is_empty() {
+        std::fs::create_dir_all(folder.join("Belege")).map_err(|e| e.to_string())?;
+        for (target, src, what) in &wanted {
+            match std::fs::copy(crate::belege::path(src), folder.join(target)) {
+                Ok(_) => n_bel += 1,
+                Err(_) => missing.push(format!("  {}: {} (Datei fehlt im Belegordner)", what, src)),
+            }
+        }
+    }
+    let without: Vec<String> = db
+        .cash
+        .iter()
+        .filter(|c| per.has(c.datum) && c.beleg.trim().is_empty())
+        .map(|c| format!("  Kasse K{} vom {} – {}", c.nummer, c.datum.format("%d.%m.%Y"), c.text.lines().next().unwrap_or("")))
+        .chain(db.expenses.iter().filter(|e| per.has(e.datum) && e.beleg.trim().is_empty()).map(|e| format!("  Ausgabe A{} vom {} – {}", e.id, e.datum.format("%d.%m.%Y"), e.lieferant)))
+        .collect();
+
+    let mut info = format!(
         "FiBu-Export {}\r\nErstellt am {}\r\nKontenrahmen: {}\r\n\r\nAlle Datumsangaben im Format TT.MM.JJJJ, Beträge mit Komma (ohne Tausenderpunkt), Trennzeichen Semikolon.\r\n{}\r\nDebitoren = 10000 + Kundennummer, Kreditoren ab 70000.\r\nUSt-Kennzeichen: USt19/USt7 = Umsatzsteuer, VSt19/VSt7 = Vorsteuer, frei = ohne Steuer, igL = innergemeinschaftliche Lieferung.\r\nDie Sachkonten sind Vorschläge – bitte mit der Steuerberatung abstimmen.\r\n",
         per.text(),
         today().format("%d.%m.%Y"),
         SKR[db.company.kontenrahmen.min(1) as usize],
         if excel { "CSV-Dateien für Excel: Datum als Text (=\"TT.MM.JJJJ\"), damit Excel es nicht umstellt." } else { "CSV-Dateien für Buchhaltungsprogramme: Datum als reiner Text TT.MM.JJJJ." }
     );
+    info.push_str(&format!(
+        "\r\nOrdner „Ausgangsrechnungen“: {} Rechnungen/Gutschriften als PDF (E-Rechnung ZUGFeRD).\r\nOrdner „Belege“: {} Belege zu Kassenbuchungen und Ausgaben. Die Spalte „Belegdatei“ in den Buchungssätzen nennt die Datei zur Buchung.\r\n",
+        n_inv, n_bel
+    ));
+    if !missing.is_empty() {
+        info.push_str(&format!("\r\nVerknüpfte Belege, die nicht gefunden wurden:\r\n{}\r\n", missing.join("\r\n")));
+    }
+    if !without.is_empty() {
+        info.push_str(&format!("\r\nBuchungen ohne verknüpften Beleg ({}):\r\n{}\r\n", without.len(), without.join("\r\n")));
+    }
     std::fs::write(folder.join("Hinweise.txt"), info).map_err(|e| e.to_string())?;
     let xlsx = folder.join(format!("FiBu-Export {}.xlsx", per.label()));
     write_xlsx(&xlsx, &sheets)?;
@@ -701,7 +788,14 @@ mod tests {
         }
         let dir = std::env::temp_dir().join("rw_fibu_test");
         let _ = std::fs::remove_dir_all(&dir);
-        export(&db, per, true, &dir).unwrap();
+        let mut db = db;
+        db.cash[0].beleg = "gibt es nicht.pdf".into();
+        let xlsx = export(&db, per, true, &dir, &|_| b"%PDF-1.4 test".to_vec()).unwrap();
+        let folder = xlsx.parent().unwrap();
+        let inv = std::fs::read_dir(folder.join("Ausgangsrechnungen")).unwrap().count();
+        assert!(inv > 0);
+        let hint = std::fs::read_to_string(folder.join("Hinweise.txt")).unwrap();
+        assert!(hint.contains("gibt es nicht.pdf"));
         let q = Period { year: today().year(), months: 0b111 };
         for s in build(&db, q) {
             if s.name == "Buchungssätze" {

@@ -1,6 +1,6 @@
 //! Kassenbuch, "Mahnung schreiben", Artikelliste and "Artikel bearbeiten",
 //! laid out after the person's pictures, drawn in the current colour scheme.
-use crate::editor::date_field;
+use crate::editor::{date_field, date_pick};
 use crate::kit::*;
 use crate::models::*;
 use crate::render::{self, Op, Reminder};
@@ -30,6 +30,12 @@ pub struct CashForm {
     pub month: (i32, u32),
     pub all: bool,
     pub sel: Option<u64>,
+    /// booking shown in the form for changing (None = new booking)
+    pub edit: Option<u64>,
+    /// linked receipt file (inside the receipt folder)
+    pub datei: String,
+    /// bank transaction the form was filled from (linked when saved)
+    pub bank_tx: Option<u64>,
 }
 
 impl CashForm {
@@ -50,7 +56,41 @@ impl CashForm {
             month: (t.year(), t.month()),
             all: false,
             sel: None,
+            edit: None,
+            datei: String::new(),
+            bank_tx: None,
         }
+    }
+
+    /// Puts a booking into the form for changing it.
+    pub fn load(&mut self, c: &CashEntry) {
+        self.bank_tx = None;
+        self.edit = Some(c.id);
+        self.sel = Some(c.id);
+        self.kasse = if c.kasse.is_empty() { "Standardkasse".into() } else { c.kasse.clone() };
+        self.bearbeiter = c.bearbeiter.clone();
+        self.datum = c.datum;
+        self.nummer = c.nummer.to_string();
+        self.text = c.text.clone();
+        self.ein = if c.einnahme { money(c.betrag) } else { "0,00".into() };
+        self.aus = if c.einnahme { "0,00".into() } else { money(c.betrag) };
+        self.netto = false;
+        self.ust = money(c.mwst);
+        self.konto = c.konto.clone();
+        self.datei = c.beleg.clone();
+    }
+
+    /// Empty form for the next new booking.
+    pub fn clear(&mut self) {
+        self.edit = None;
+        self.text.clear();
+        self.ein = "0,00".into();
+        self.aus = "0,00".into();
+        self.netto = false;
+        self.konto.clear();
+        self.datei.clear();
+        self.nummer.clear();
+        self.bank_tx = None;
     }
 }
 
@@ -297,8 +337,12 @@ impl App {
             self.back();
             return;
         }
+        let skr = self.db.company.kontenrahmen.min(1);
         let mut msg: Option<String> = None;
         let next_nr = self.db.cash.iter().map(|c| c.nummer).max().unwrap_or(0) + 1;
+        if self.cash_form.edit.is_some() && !self.db.cash.iter().any(|c| Some(c.id) == self.cash_form.edit) {
+            self.cash_form.clear();
+        }
         if self.cash_form.nummer.trim().is_empty() {
             self.cash_form.nummer = next_nr.to_string();
         }
@@ -325,21 +369,33 @@ impl App {
                     fmt_date(c.datum),
                     if c.nummer > 0 { c.nummer.to_string() } else { String::new() },
                     first_line(&c.text),
+                    crate::konten::label(skr, &c.konto),
                     c.bearbeiter.clone(),
                     if c.einnahme { money(c.betrag) } else { String::new() },
                     if c.einnahme { String::new() } else { money(c.betrag) },
                     money(c.mwst),
+                    crate::belege::kind(&c.beleg),
                 ]
             })
             .collect();
         let title = if f.all { format!("{} – alle Buchungen", kasse) } else { format!("{} {}", MONTHS[(mm - 1) as usize], yy) };
 
         // ---- top bar (right side)
+        if button(ui, Rect::from_min_size(pos2(rx - 490.0, o.y + 12.0), vec2(112.0, 44.0)), Some(Icon::Folder), "Belege", false)
+            .on_hover_text("Belegordner in eigenem Fenster öffnen (gescannte PDF, JPG, PNG)")
+            .clicked()
+        {
+            let cur = self.cash_form.datei.clone();
+            self.open_belege(&ctx, Some(cur));
+        }
         if button(ui, Rect::from_min_size(pos2(rx - 372.0, o.y + 12.0), vec2(108.0, 44.0)), Some(Icon::Trash), "Löschen", false).on_hover_text("Ausgewählte Buchung löschen").clicked() {
             match self.cash_form.sel {
                 Some(id) => {
                     self.db.cash.retain(|c| c.id != id);
                     self.cash_form.sel = None;
+                    if self.cash_form.edit == Some(id) {
+                        self.cash_form.clear();
+                    }
                     self.save();
                     msg = Some("Buchung gelöscht".into());
                 }
@@ -353,22 +409,29 @@ impl App {
             self.cash_form.all = !self.cash_form.all;
         }
         if button(ui, Rect::from_min_size(pos2(rx - 112.0, o.y + 12.0), vec2(100.0, 44.0)), Some(Icon::Printer), "Drucken", false).clicked() {
-            let mut prows: Vec<Vec<String>> = rows.clone();
+            let mut prows: Vec<Vec<String>> = rows.iter().map(|r| vec![r[0].clone(), r[1].clone(), r[2].clone(), r[3].clone(), r[4].clone(), r[5].clone(), r[6].clone(), r[7].clone()]).collect();
             let ein: f64 = shown.iter().filter(|c| c.einnahme).map(|c| c.betrag).sum();
             let aus: f64 = shown.iter().filter(|c| !c.einnahme).map(|c| c.betrag).sum();
+            let e = String::new;
             prows.push(vec![]);
-            prows.push(vec![String::new(), String::new(), "Summe".into(), String::new(), money(ein), money(aus), String::new()]);
-            prows.push(vec![String::new(), String::new(), "Kassenstand".into(), String::new(), money(balance), String::new(), String::new()]);
-            let cols = [("Datum", 20.0), ("Nr.", 12.0), ("Buchungstext", 58.0), ("Bearbeiter", 30.0), ("Einnahmen", 19.0), ("Ausgaben", 19.0), ("USt.", 10.0)];
+            prows.push(vec![e(), e(), "Summe".into(), e(), e(), money(ein), money(aus), e()]);
+            prows.push(vec![e(), e(), "Kassenstand".into(), e(), e(), money(balance), e(), e()]);
+            let cols = [("Datum", 19.0), ("Nr.", 9.0), ("Buchungstext", 46.0), ("Konto", 32.0), ("Bearbeiter", 20.0), ("Einnahmen", 17.0), ("Ausgaben", 17.0), ("USt.", 8.0)];
             let pages = render::list_pages(&format!("Kassenbuch {}", title), &cols, prows);
             self.write_pdf(&ctx, &format!("Kassenbuch {}", title), &pages, false, true);
         }
 
-        // ---- left: new booking
-        section_title(ui, o + vec2(12.0, 80.0), None, "Neue Buchung", &pal, 30.0);
+        // ---- left: new booking / change booking
+        let editing = self.cash_form.edit.and_then(|id| self.db.cash.iter().find(|c| c.id == id)).map(|c| c.nummer);
+        let head = match editing {
+            Some(n) => format!("Buchung Nr. {} bearbeiten", n),
+            None if self.cash_form.bank_tx.is_some() => "Neue Buchung (Bank)".to_string(),
+            None => "Neue Buchung".to_string(),
+        };
+        section_title(ui, o + vec2(12.0, 80.0), None, &head, &pal, if editing.is_some() { 24.0 } else { 30.0 });
         let lx = 12.0;
         let fx = 106.0;
-        let fw = 160.0;
+        let fw = 190.0;
         let mut y = 134.0;
         let step = 27.0;
         let names: Vec<String> = self.db.company.mitarbeiter.iter().map(|m| m.name.clone()).collect();
@@ -382,6 +445,7 @@ impl App {
             }
         }
         let tpl_src: Vec<CashEntry> = self.db.cash.clone();
+        let mut open_viewer: Option<String> = None;
         let f = &mut self.cash_form;
         caption(ui, o + vec2(lx, y + 11.0), "Kassenname");
         let kref: Vec<&str> = kassen.iter().map(|s| s.as_str()).collect();
@@ -413,14 +477,14 @@ impl App {
         gear(ui, o + vec2(fx + fw + 6.0, y + 2.0), "Bearbeiter unter Einstellungen > Meine Firma > Mitarbeiter");
         y += step;
         caption(ui, o + vec2(lx, y + 11.0), "Datum");
-        date_field(ui, at(fx, y, 100.0, 22.0), "cash_date", &mut f.datum);
+        date_pick(ui, at(fx, y, 100.0, 22.0), "cash_date", &mut f.datum);
         y += step;
         caption(ui, o + vec2(lx, y + 11.0), "Nummer");
         ui.put(at(fx, y, 100.0, 22.0), num_edit(&mut f.nummer));
         y += step;
         caption(ui, o + vec2(lx, y + 11.0), "Buchungstext");
-        ui.put(at(fx, y, fw, 58.0), egui::TextEdit::multiline(&mut f.text).margin(vec2(5.0, 3.0)));
-        y += 64.0;
+        ui.put(at(fx, y, fw, 58.0), egui::TextEdit::multiline(&mut f.text).desired_rows(3).margin(vec2(5.0, 3.0)));
+        y += 66.0;
         caption(ui, o + vec2(lx, y + 11.0), "Einnahmen");
         ui.put(at(fx, y, 100.0, 22.0), num_edit(&mut f.ein));
         y += step;
@@ -432,13 +496,40 @@ impl App {
         combo_edit(ui, at(fx, y, 100.0, 22.0), "cash_ust", &mut f.ust, &["0,00", "7,00", "19,00"]);
         y += step;
         caption(ui, o + vec2(lx, y + 11.0), "Buchungskonto");
-        ui.put(at(fx, y, 100.0, 22.0), te(&mut f.konto));
+        crate::konten::picker(ui, at(fx, y, fw, 22.0), "cash_konto", skr, &mut f.konto, "automatisch");
+        gear(ui, o + vec2(fx + fw + 6.0, y + 2.0), &format!("Konten aus dem {} – Kontenrahmen unter Einstellungen > Meine Firma > Standard", crate::konten::NAMES[skr as usize]));
+        y += step;
+        caption(ui, o + vec2(lx, y + 11.0), "Beleg");
+        {
+            let r = at(fx, y, fw - 54.0, 22.0);
+            let resp = ui.allocate_rect(r, egui::Sense::click());
+            let vis = ui.visuals().clone();
+            ui.painter().rect(r, 3.0, vis.extreme_bg_color, vis.widgets.inactive.bg_stroke);
+            let (txt, col) = if f.datei.is_empty() { ("kein Beleg".to_string(), vis.weak_text_color()) } else { (f.datei.clone(), vis.text_color()) };
+            ui.painter().with_clip_rect(r.shrink(2.0)).text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, txt, reg(12.5), col);
+            if resp.on_hover_text(if f.datei.is_empty() { "Beleg im Belegfenster auswählen" } else { "Beleg anzeigen" }).clicked() {
+                open_viewer = Some(f.datei.clone());
+            }
+            if ui.put(at(fx + fw - 50.0, y, 24.0, 22.0), egui::Button::new("…")).on_hover_text("Beleg auswählen oder importieren").clicked() {
+                open_viewer = Some(f.datei.clone());
+            }
+            if ui.add_enabled_ui(!f.datei.is_empty(), |ui| ui.put(at(fx + fw - 24.0, y, 24.0, 22.0), egui::Button::new("×"))).inner.on_hover_text("Verknüpfung entfernen").clicked() {
+                f.datei.clear();
+            }
+        }
         y += step;
         caption(ui, o + vec2(lx, y + 11.0), "Beleg drucken");
         small_check(ui, at(fx, y, 30.0, 22.0), &mut f.beleg, "");
         y += step + 4.0;
         let mut receipt: Option<CashEntry> = None;
-        if button(ui, at(fx + fw - 120.0, y, 120.0, 44.0), Some(Icon::Check), "Speichern", false).clicked() {
+        if f.edit.is_some() || f.bank_tx.is_some() {
+            if button(ui, at(fx + fw - 236.0, y, 110.0, 44.0), Some(Icon::Plus), "Neu", false).on_hover_text("Formular leeren für eine neue Buchung").clicked() {
+                f.clear();
+                f.sel = None;
+            }
+        }
+        let save_label = if f.edit.is_some() { "Ändern" } else { "Speichern" };
+        if button(ui, at(fx + fw - 120.0, y, 120.0, 44.0), Some(Icon::Check), save_label, false).clicked() {
             let ein = parse_num(&f.ein).unwrap_or(-1.0);
             let aus = parse_num(&f.aus).unwrap_or(-1.0);
             let ust = parse_num(&f.ust).unwrap_or(0.0);
@@ -453,7 +544,7 @@ impl App {
                 }
                 let nummer = f.nummer.trim().parse::<u32>().unwrap_or(next_nr);
                 let e = CashEntry {
-                    id: 0,
+                    id: f.edit.unwrap_or(0),
                     datum: f.datum,
                     text: f.text.trim().into(),
                     einnahme: ein > 0.0,
@@ -463,21 +554,34 @@ impl App {
                     bearbeiter: f.bearbeiter.clone(),
                     kasse: f.kasse.trim().to_string(),
                     konto: f.konto.trim().into(),
+                    beleg: f.datei.clone(),
                 };
                 if f.beleg {
                     receipt = Some(e.clone());
                 }
-                f.text.clear();
-                f.ein = "0,00".into();
-                f.aus = "0,00".into();
-                f.nummer = (nummer.max(next_nr - 1) + 1).to_string();
                 f.month = (f.datum.year(), f.datum.month());
-                let id = self.db.new_id();
-                self.db.cash.push(CashEntry { id, ..e });
+                let changed = f.edit.is_some();
+                let from_bank = f.bank_tx;
+                f.clear();
+                if changed {
+                    if let Some(x) = self.db.cash.iter_mut().find(|c| c.id == e.id) {
+                        *x = e;
+                    }
+                    msg = Some(format!("Buchung Nr. {} geändert", nummer));
+                } else {
+                    f.nummer = (nummer.max(next_nr - 1) + 1).to_string();
+                    let id = self.db.new_id();
+                    self.db.cash.push(CashEntry { id, ..e });
+                    if let Some(t) = from_bank.and_then(|t| self.db.bank.iter_mut().find(|x| x.id == t)) {
+                        t.kasse = Some(id);
+                    }
+                    f.sel = Some(id);
+                    msg = Some("Buchung gespeichert".into());
+                }
                 self.save();
-                msg = Some("Buchung gespeichert".into());
             }
         }
+        let form_bottom = y + 44.0;
         if let Some(e) = receipt {
             let rows = vec![
                 vec!["Datum".into(), fmt_date(e.datum)],
@@ -486,17 +590,23 @@ impl App {
                 vec!["Buchungstext".into(), e.text.clone()],
                 vec![if e.einnahme { "Einnahme €".into() } else { "Ausgabe €".into() }, money(e.betrag)],
                 vec!["darin USt.".into(), format!("{} % = {}", money(e.mwst), money(e.betrag - e.betrag / (1.0 + e.mwst / 100.0)))],
-                vec!["Buchungskonto".into(), e.konto.clone()],
+                vec!["Buchungskonto".into(), crate::konten::label(skr, &e.konto)],
                 vec!["Bearbeiter".into(), e.bearbeiter.clone()],
             ];
             let pages = render::list_pages(&format!("Kassenbeleg Nr. {}", e.nummer), &[("", 40.0), ("", 128.0)], rows);
             self.write_pdf(&ctx, &format!("Kassenbeleg {}", e.nummer), &pages, false, true);
         }
-        draw_icon(ui.painter(), Rect::from_min_size(pos2(o.x + 14.0, full.bottom() - 160.0), vec2(120.0, 120.0)), Icon::Cashier);
+        label_at(ui, o + vec2(lx, form_bottom + 22.0), "Zum Ändern eine Buchung in der Liste anklicken.");
+        if full.bottom() - 160.0 > o.y + form_bottom + 10.0 {
+            draw_icon(ui.painter(), Rect::from_min_size(pos2(o.x + 14.0, full.bottom() - 160.0), vec2(120.0, 120.0)), Icon::Cashier);
+        }
+        if let Some(n) = open_viewer {
+            self.open_belege(&ctx, Some(n));
+        }
 
         // ---- right: month navigation, balance and list
         let f = &mut self.cash_form;
-        let nx = 302.0;
+        let nx = 330.0;
         if !f.all {
             if button(ui, at(nx, 84.0, 44.0, 44.0), Some(Icon::Back), "", false).on_hover_text("Vormonat").clicked() {
                 f.month = if f.month.1 == 1 { (f.month.0 - 1, 12) } else { (f.month.0, f.month.1 - 1) };
@@ -518,11 +628,21 @@ impl App {
         let font = if pal.classic { light(30.0) } else { reg(25.0) };
         ui.painter().text(pos2(rx - 12.0, o.y + 106.0), Align2::RIGHT_CENTER, &bal_txt, font, bal_col);
         let list = Rect::from_min_max(o + vec2(nx, 138.0), pos2(rx - 12.0, full.bottom() - 30.0));
-        let cols = [col("Datum", 96.0), col("Nummer", 76.0), col("Buchungstext", 380.0), col("Bearbeiter", 170.0), rcol("Einnahmen", 120.0), rcol("Ausgaben", 120.0), rcol("USt. %", 80.0)];
+        let cols = [
+            col("Datum", 88.0),
+            col("Nr.", 50.0),
+            col("Buchungstext", 250.0),
+            col("Buchungskonto", 230.0),
+            col("Bearbeiter", 130.0),
+            rcol("Einnahmen", 100.0),
+            rcol("Ausgaben", 100.0),
+            rcol("USt. %", 64.0),
+            col("Beleg", 54.0),
+        ];
         let sel_row = f.sel.and_then(|id| shown.iter().position(|c| c.id == id));
         let out = table(ui, list, "cashbook", &cols, rows.len(), sel_row, &|r, c| rows[r].get(c).cloned().unwrap_or_default(), &|_| Color32::GRAY);
         if let Some(r) = out.clicked {
-            f.sel = Some(shown[r].id);
+            f.load(&shown[r]);
         }
         if rows.is_empty() {
             ui.painter().text(list.center(), Align2::CENTER_CENTER, "Keine Buchungen in diesem Zeitraum", reg(13.0), Color32::from_rgb(150, 160, 175));
@@ -638,12 +758,12 @@ impl App {
         let mut betreff = doc.betreff.clone();
         ui.put(at(436.0, y1, fwid - 436.0, 22.0), te(&mut betreff).interactive(false));
         lab(ui, 0.0, y2, "Mahndatum");
-        date_field(ui, at(84.0, y2, 150.0, 22.0), "mahn_datum", &mut st.r.mahndatum);
+        date_pick(ui, at(84.0, y2, 124.0, 22.0), "mahn_datum", &mut st.r.mahndatum);
         lab(ui, 340.0, y2, "Mahnspesen");
         ui.put(at(436.0, y2, 70.0, 22.0), num_edit(&mut st.spesen));
         lab(ui, 512.0, y2, "€");
         lab(ui, 0.0, y3, "Fällig am");
-        date_field(ui, at(84.0, y3, 150.0, 22.0), "mahn_faellig", &mut st.r.faellig);
+        date_pick(ui, at(84.0, y3, 124.0, 22.0), "mahn_faellig", &mut st.r.faellig);
         small_check(ui, at(242.0, y3, 96.0, 22.0), &mut st.r.faellig_anzeigen, "Anzeigen");
         lab(ui, 340.0, y3, "Verzugszinsen");
         ui.put(at(436.0, y3, 70.0, 22.0), num_edit(&mut st.zinsen));

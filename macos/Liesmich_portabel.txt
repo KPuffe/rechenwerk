@@ -2,8 +2,9 @@ Rechnungswerk – portable Version für macOS
 ==========================================
 
 1. Diesen ganzen Ordner "Rechnungswerk" auf den USB-Stick kopieren.
-2. Beim ersten Mal mit der rechten Maustaste auf "Freigeben.command" klicken > "Öffnen".
-   (macOS fragt einmal nach, weil das Programm nicht bei Apple registriert ist.)
+2. Beim ersten Mal "Freigeben.command" doppelt anklicken. Meldet macOS "kann nicht geöffnet
+   werden": Systemeinstellungen > Datenschutz & Sicherheit > "Trotzdem öffnen".
+   (Das ist nötig, weil das Programm nicht bei Apple registriert ist.)
 3. Danach startet man einfach "Rechnungswerk.app".
 
 Alle Daten liegen im Ordner "Daten", alle Dokumente (PDF, E-Rechnungen, Listen, Sicherungen)

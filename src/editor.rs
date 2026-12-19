@@ -23,6 +23,103 @@ pub fn date_field(ui: &mut Ui, rect: Rect, id: &str, date: &mut chrono::NaiveDat
     ui.data_mut(|d| d.insert_temp(key, s));
 }
 
+/// Date field plus a small calendar button right next to it (button 22 px wide, 4 px gap).
+pub fn date_pick(ui: &mut Ui, rect: Rect, id: &str, date: &mut chrono::NaiveDate) {
+    date_field(ui, rect, id, date);
+    let br = Rect::from_min_size(pos2(rect.right() + 4.0, rect.top()), vec2(22.0, rect.height()));
+    if calendar_button(ui, br, id, date) {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(("datefield", id)), fmt_date(*date)));
+    }
+}
+
+/// Same for a date kept as text (dd.mm.yyyy).
+pub fn date_pick_text(ui: &mut Ui, br: Rect, id: &str, text: &mut String) {
+    let mut d = parse_date(text).unwrap_or_else(today);
+    if calendar_button(ui, br, id, &mut d) {
+        *text = fmt_date(d);
+    }
+}
+
+/// Calendar button with a month popup; returns true when a day was picked.
+fn calendar_button(ui: &mut Ui, br: Rect, id: &str, date: &mut chrono::NaiveDate) -> bool {
+    use chrono::Datelike;
+    let resp = ui.put(br, egui::Button::new("")).on_hover_text("Datum im Kalender wählen");
+    // little calendar picture
+    let c = br.center();
+    let p = ui.painter();
+    let ink = ui.visuals().text_color();
+    let r = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(12.0, 11.0));
+    p.rect_stroke(r, 1.5, Stroke::new(1.2, ink));
+    p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), r.top() + 3.0)), 1.0, Color32::from_rgb(210, 50, 45));
+    for k in 0..3 {
+        for j in 0..2 {
+            p.rect_filled(Rect::from_min_size(pos2(r.left() + 2.0 + k as f32 * 3.0, r.top() + 5.0 + j as f32 * 2.8), vec2(1.6, 1.6)), 0.0, ink);
+        }
+    }
+    let pid = egui::Id::new(("kalender", id));
+    let mid = egui::Id::new(("kalender_monat", id));
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(pid));
+        ui.data_mut(|d| d.insert_temp(mid, (date.year(), date.month())));
+    }
+    let mut picked = false;
+    egui::popup_below_widget(ui, pid, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        const MON: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+        let (mut y, mut m): (i32, u32) = ui.data(|d| d.get_temp(mid)).unwrap_or((date.year(), date.month()));
+        ui.set_min_width(230.0);
+        ui.horizontal(|ui| {
+            if ui.small_button(" ◀ ").on_hover_text("Vormonat").clicked() {
+                (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(" ▶ ").on_hover_text("Nächster Monat").clicked() {
+                    (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                }
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(format!("{} {}", MON[(m - 1) as usize], y)).strong()));
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(mid, (y, m)));
+        let first = chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap_or(*date);
+        let offset = first.weekday().num_days_from_monday() as i64;
+        let start = first - chrono::Duration::days(offset);
+        let now = today();
+        egui::Grid::new(("kal_grid", id)).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
+            for w in ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] {
+                ui.add_sized(vec2(30.0, 18.0), egui::Label::new(egui::RichText::new(w).size(11.0).weak()));
+            }
+            ui.end_row();
+            for week in 0..6 {
+                for wd in 0..7 {
+                    let d = start + chrono::Duration::days(week * 7 + wd);
+                    let mut txt = egui::RichText::new(d.day().to_string());
+                    if d.month() != m {
+                        txt = txt.weak();
+                    } else if wd >= 5 {
+                        txt = txt.color(Color32::from_rgb(190, 60, 50));
+                    }
+                    if d == now {
+                        txt = txt.underline().strong();
+                    }
+                    if ui.add_sized(vec2(30.0, 24.0), egui::SelectableLabel::new(d == *date, txt)).clicked() {
+                        *date = d;
+                        picked = true;
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.separator();
+        if ui.button(format!("Heute ({})", fmt_date(now))).clicked() {
+            *date = now;
+            picked = true;
+        }
+    });
+    if picked {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    picked
+}
+
 impl App {
     pub fn editor_screen(&mut self, ui: &mut Ui) {
         let Some(mut ed) = self.ed.take() else {
@@ -260,7 +357,7 @@ impl App {
         }
         label_at(ui, o + vec2(409.0, 108.0), "Datum");
         let before = d.datum;
-        date_field(ui, at(474.0, 98.0, 131.0, 21.0), "datum", &mut d.datum);
+        date_pick(ui, at(474.0, 98.0, 105.0, 21.0), "datum", &mut d.datum);
         if d.datum != before {
             let days = (d.faellig - before).num_days().max(0) as u64;
             d.faellig = d.datum + chrono::Days::new(days);
@@ -271,7 +368,7 @@ impl App {
         label_at(ui, o + vec2(409.0, 134.0), "Fälligkeit anzeigen");
         ui.put(at(522.0, 124.0, 20.0, 20.0), egui::Checkbox::without_text(&mut d.faelligkeit_anzeigen));
         label_at(ui, o + vec2(409.0, 158.0), "Fällig am");
-        date_field(ui, at(474.0, 148.0, 131.0, 21.0), "faellig", &mut d.faellig);
+        date_pick(ui, at(474.0, 148.0, 105.0, 21.0), "faellig", &mut d.faellig);
         label_at(ui, o + vec2(474.0, 188.0), "Einzelpreise sind");
         ui.put(at(474.0, 199.0, 60.0, 20.0), egui::RadioButton::new(!d.brutto_preise, "netto")).clicked().then(|| d.brutto_preise = false);
         ui.put(at(536.0, 199.0, 70.0, 20.0), egui::RadioButton::new(d.brutto_preise, "brutto")).clicked().then(|| d.brutto_preise = true);

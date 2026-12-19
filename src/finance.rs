@@ -482,6 +482,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let o = ui.max_rect().min;
         let sel = sel_get(ui, "exp");
+        self.belege.exp_sel = sel;
         if button(ui, Rect::from_min_size(o + vec2(224.0, 12.0), vec2(100.0, 44.0)), Some(Icon::Coins), "Bezahlt\nJa / Nein", false).clicked() {
             if let Some(e) = sel.and_then(|id| self.db.expenses.iter_mut().find(|e| e.id == id)) {
                 e.bezahlt = !e.bezahlt;
@@ -490,36 +491,117 @@ impl App {
         }
         if button(ui, Rect::from_min_size(o + vec2(330.0, 12.0), vec2(97.0, 44.0)), Some(Icon::Trash), "Löschen", false).clicked() {
             if let Some(id) = sel {
+                if self.exp.edit == Some(id) {
+                    self.exp.clear();
+                }
+                for t in self.db.bank.iter_mut().filter(|t| t.ausgabe == Some(id)) {
+                    t.ausgabe = None;
+                }
                 self.db.expenses.retain(|e| e.id != id);
                 self.save();
             }
         }
         let mut ex = self.db.expenses.clone();
         ex.sort_by(|a, b| b.datum.cmp(&a.datum));
+        let skr_list = self.db.company.kontenrahmen.min(1);
         let rows: Vec<(u64, bool, Vec<String>)> = ex
             .iter()
             .map(|e| {
                 let net = e.brutto / (1.0 + e.mwst / 100.0);
-                (e.id, e.bezahlt, vec![fmt_date(e.datum), e.lieferant.clone(), e.kategorie.clone(), e.beschreibung.clone(), money(net), money(e.brutto - net), money(e.brutto)])
+                let (k, auto) = crate::fibu::expense_account(skr_list, e);
+                let konto = format!("{}{}", crate::konten::label(skr_list, &k.to_string()), if auto { " (Vorschlag)" } else { "" });
+                (e.id, e.bezahlt, vec![fmt_date(e.datum), e.lieferant.clone(), e.kategorie.clone(), e.beschreibung.clone(), konto, money(net), money(e.brutto - net), money(e.brutto), crate::belege::kind(&e.beleg)])
             })
             .collect();
         if button(ui, Rect::from_min_size(o + vec2(433.0, 12.0), vec2(88.0, 44.0)), Some(Icon::Export), "Export", false).clicked() {
-            self.write_csv(&ctx, "Ausgaben.csv", &["Datum", "Lieferant", "Kategorie", "Beschreibung", "Netto", "MwSt", "Brutto"], rows.iter().map(|r| r.2.clone()).collect());
+            self.write_csv(&ctx, "Ausgaben.csv", &["Datum", "Lieferant", "Kategorie", "Beschreibung", "Buchungskonto", "Netto", "MwSt", "Brutto", "Beleg"], rows.iter().map(|r| r.2.clone()).collect());
+        }
+        if button(ui, Rect::from_min_size(o + vec2(527.0, 12.0), vec2(100.0, 44.0)), Some(Icon::Folder), "Beleg", false)
+            .on_hover_text("Belegfenster öffnen – den Beleg der gewählten Ausgabe anzeigen oder einen Beleg verknüpfen")
+            .clicked()
+        {
+            let cur = sel.and_then(|id| self.db.expenses.iter().find(|e| e.id == id)).map(|e| e.beleg.clone());
+            self.open_belege(&ctx, cur);
         }
         self.help_button(ui);
         let lp = left.min;
-        label_at(ui, lp + vec2(0.0, 8.0), "Neue Ausgabe");
-        field(ui, Rect::from_min_size(lp + vec2(0.0, 22.0), vec2(190.0, 24.0)), &mut self.exp_form.0, "Datum");
-        field(ui, Rect::from_min_size(lp + vec2(0.0, 50.0), vec2(190.0, 24.0)), &mut self.exp_form.1, "Lieferant");
-        field(ui, Rect::from_min_size(lp + vec2(0.0, 78.0), vec2(190.0, 24.0)), &mut self.exp_form.2, "Kategorie");
-        field(ui, Rect::from_min_size(lp + vec2(0.0, 106.0), vec2(190.0, 24.0)), &mut self.exp_form.3, "Betrag brutto €");
-        ui.put(Rect::from_min_size(lp + vec2(0.0, 134.0), vec2(190.0, 20.0)), egui::Checkbox::new(&mut self.exp_form.4, "bereits bezahlt"));
-        if button(ui, Rect::from_min_size(lp + vec2(0.0, 160.0), vec2(190.0, 32.0)), Some(Icon::Plus), "Erfassen", false).clicked() {
+        let skr = self.db.company.kontenrahmen.min(1);
+        if self.exp.ust.is_empty() {
+            self.exp.ust = money(self.db.company.std_mwst);
+        }
+        let editing = self.exp.edit.filter(|id| self.db.expenses.iter().any(|e| e.id == *id));
+        if editing.is_none() {
+            self.exp.edit = None;
+        }
+        let head = if editing.is_some() {
+            "Ausgabe bearbeiten"
+        } else if self.exp.bank_tx.is_some() {
+            "Neue Ausgabe (aus Bankkonto)"
+        } else {
+            "Neue Ausgabe"
+        };
+        label_at(ui, lp + vec2(0.0, 8.0), head);
+        let at = |y: f32, w: f32| Rect::from_min_size(lp + vec2(0.0, y), vec2(w, 24.0));
+        field(ui, at(22.0, 162.0), &mut self.exp_form.0, "Datum");
+        crate::editor::date_pick_text(ui, Rect::from_min_size(lp + vec2(166.0, 22.0), vec2(24.0, 24.0)), "exp_date", &mut self.exp_form.0);
+        field(ui, at(50.0, 190.0), &mut self.exp_form.1, "Lieferant");
+        field(ui, at(78.0, 190.0), &mut self.exp_form.2, "Kategorie");
+        field(ui, at(106.0, 190.0), &mut self.exp.beschreibung, "Beschreibung");
+        field(ui, at(134.0, 190.0), &mut self.exp_form.3, "Betrag brutto €");
+        label_at(ui, lp + vec2(0.0, 174.0), "USt. %");
+        crate::tabs::combo_edit(ui, Rect::from_min_size(lp + vec2(60.0, 162.0), vec2(90.0, 24.0)), "exp_ust", &mut self.exp.ust, &["0,00", "7,00", "19,00"]);
+        crate::konten::picker(ui, at(190.0, 190.0), "exp_konto", skr, &mut self.exp.konto, "Konto automatisch");
+        ui.put(Rect::from_min_size(lp + vec2(0.0, 218.0), vec2(190.0, 20.0)), egui::Checkbox::new(&mut self.exp_form.4, "bereits bezahlt"));
+        let mut do_save = false;
+        if editing.is_some() || self.exp.bank_tx.is_some() {
+            if button(ui, Rect::from_min_size(lp + vec2(0.0, 244.0), vec2(70.0, 32.0)), Some(Icon::Plus), "Neu", false).on_hover_text("Formular leeren für eine neue Ausgabe").clicked() {
+                self.exp.clear();
+                self.exp_form.1.clear();
+                self.exp_form.2.clear();
+                self.exp_form.3.clear();
+                self.exp_form.0 = fmt_date(today());
+            }
+            if button(ui, Rect::from_min_size(lp + vec2(76.0, 244.0), vec2(114.0, 32.0)), Some(Icon::Check), if editing.is_some() { "Ändern" } else { "Erfassen" }, false).clicked() {
+                do_save = true;
+            }
+        } else if button(ui, Rect::from_min_size(lp + vec2(0.0, 244.0), vec2(190.0, 32.0)), Some(Icon::Plus), "Erfassen", false).clicked() {
+            do_save = true;
+        }
+        if do_save {
             match (parse_date(&self.exp_form.0), parse_num(&self.exp_form.3)) {
                 (Some(dt), Some(b)) if b > 0.0 && !self.exp_form.1.trim().is_empty() => {
-                    let id = self.db.new_id();
-                    self.db.expenses.push(Expense { id, datum: dt, lieferant: self.exp_form.1.trim().into(), kategorie: self.exp_form.2.trim().into(), beschreibung: String::new(), brutto: b, mwst: self.db.company.std_mwst, bezahlt: self.exp_form.4 });
+                    let ust = parse_num(&self.exp.ust).unwrap_or(self.db.company.std_mwst);
+                    let mut e = Expense {
+                        id: editing.unwrap_or(0),
+                        datum: dt,
+                        lieferant: self.exp_form.1.trim().into(),
+                        kategorie: self.exp_form.2.trim().into(),
+                        beschreibung: self.exp.beschreibung.trim().into(),
+                        brutto: b,
+                        mwst: ust,
+                        bezahlt: self.exp_form.4,
+                        beleg: String::new(),
+                        konto: self.exp.konto.trim().into(),
+                    };
+                    if let Some(id) = editing {
+                        if let Some(x) = self.db.expenses.iter_mut().find(|x| x.id == id) {
+                            e.beleg = x.beleg.clone();
+                            *x = e;
+                        }
+                        self.toast(&ctx, "Ausgabe geändert");
+                    } else {
+                        let id = self.db.new_id();
+                        e.id = id;
+                        self.db.expenses.push(e);
+                        if let Some(t) = self.exp.bank_tx.and_then(|t| self.db.bank.iter_mut().find(|x| x.id == t)) {
+                            t.ausgabe = Some(id);
+                        }
+                        sel_set(ui, "exp", id);
+                        self.toast(&ctx, "Ausgabe erfasst");
+                    }
+                    self.exp.clear();
                     self.exp_form.1.clear();
+                    self.exp_form.2.clear();
                     self.exp_form.3.clear();
                     self.save();
                 }
@@ -528,11 +610,13 @@ impl App {
         }
         let total: f64 = ex.iter().map(|e| e.brutto).sum();
         let open: f64 = ex.iter().filter(|e| !e.bezahlt).map(|e| e.brutto).sum();
-        label_at(ui, lp + vec2(0.0, 214.0), &format!("{} Einträge", ex.len()));
-        label_at(ui, lp + vec2(0.0, 232.0), &format!("Summe: € {}", money(total)));
-        label_at(ui, lp + vec2(0.0, 250.0), &format!("davon offen: € {}", money(open)));
+        label_at(ui, lp + vec2(0.0, 296.0), &format!("{} Einträge", ex.len()));
+        label_at(ui, lp + vec2(0.0, 314.0), &format!("Summe: € {}", money(total)));
+        label_at(ui, lp + vec2(0.0, 332.0), &format!("davon offen: € {}", money(open)));
+        label_at(ui, lp + vec2(0.0, 362.0), "Zum Ändern eine Ausgabe");
+        label_at(ui, lp + vec2(0.0, 380.0), "in der Liste anklicken.");
         self.side_title(ui, left, "Ausgaben", Icon::BinderYellow);
-        let cols = [col("Status", 46.0), col("Datum", 90.0), col("Lieferant", 220.0), col("Kategorie", 140.0), col("Beschreibung", 200.0), rcol("Netto", 100.0), rcol("MwSt", 90.0), rcol("Brutto", 100.0)];
+        let cols = [col("Status", 46.0), col("Datum", 90.0), col("Lieferant", 220.0), col("Kategorie", 140.0), col("Beschreibung", 220.0), col("Buchungskonto", 260.0), rcol("Netto", 100.0), rcol("MwSt", 90.0), rcol("Brutto", 100.0), col("Beleg", 60.0)];
         let sel_row = sel.and_then(|id| rows.iter().position(|r| r.0 == id));
         let out = table(ui, list, "expenses", &cols, rows.len(), sel_row, &|r, c| rows[r].2.get(c.wrapping_sub(1)).cloned().unwrap_or_default(), &|r| {
             if rows[r].1 {
@@ -542,7 +626,12 @@ impl App {
             }
         });
         if let Some(r) = out.clicked {
-            sel_set(ui, "exp", rows[r].0);
+            let id = rows[r].0;
+            sel_set(ui, "exp", id);
+            if let Some(e) = self.db.expenses.iter().find(|e| e.id == id).cloned() {
+                self.exp_form = (fmt_date(e.datum), e.lieferant.clone(), e.kategorie.clone(), money(e.brutto), e.bezahlt);
+                self.exp = ExpEdit { edit: Some(id), beschreibung: e.beschreibung.clone(), ust: money(e.mwst), konto: e.konto.clone(), bank_tx: None };
+            }
         }
     }
 
@@ -677,7 +766,7 @@ impl App {
         let c2 = Rect::from_min_size(o + vec2(176.0, 300.0), vec2(760.0, 330.0));
         card(ui, c2);
         section_title(ui, c2.min + vec2(16.0, 10.0), None, "FiBu-Export für Steuerberatung", &pal, 17.0);
-        label_at(ui, c2.min + vec2(16.0, 46.0), "Erstellt einen Ordner mit einer Excel-Datei (ein Blatt je Bereich) und denselben Daten als CSV-Dateien.");
+        label_at(ui, c2.min + vec2(16.0, 46.0), "Ordner mit Excel-Datei und CSV-Dateien, dazu die Unterordner „Belege“ und „Ausgangsrechnungen“ (PDF).");
         let colw = 360.0;
         let lists: [(&str, &[&str]); 2] = [
             (
@@ -719,7 +808,8 @@ impl App {
             }
         }
         if button(ui, Rect::from_min_size(pos2(c2.min.x + 16.0, c2.max.y - 58.0), vec2(220.0, 44.0)), Some(Icon::Export), "FiBu-Export erstellen", false).clicked() {
-            match crate::fibu::export(&self.db, per, self.fibu_excel, &crate::output_dir()) {
+            let res = crate::fibu::export(&self.db, per, self.fibu_excel, &crate::output_dir(), &|d| self.doc_pdf_bytes(d));
+            match res {
                 Ok(xlsx) => {
                     self.toast(&ctx, format!("Gespeichert: {}", xlsx.display()));
                     crate::open_path(&xlsx);
@@ -756,4 +846,21 @@ fn seg(ui: &mut Ui, r: Rect, text: &str, on: bool, pal: &crate::kit::Palette) ->
     ui.painter().rect(r, 5.0, fill, egui::Stroke::new(1.0, border));
     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.5), fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Extra state of the expense form (edit mode and the fields beyond the simple ones).
+#[derive(Default)]
+pub struct ExpEdit {
+    pub edit: Option<u64>,
+    pub beschreibung: String,
+    pub ust: String,
+    pub konto: String,
+    /// bank transaction the form was filled from
+    pub bank_tx: Option<u64>,
+}
+
+impl ExpEdit {
+    pub fn clear(&mut self) {
+        *self = ExpEdit::default();
+    }
 }

@@ -182,9 +182,28 @@ impl App {
                 changed |= ui.put(Rect::from_min_size(pos2(fx, y), vec2(80.0, 21.0)), egui::DragValue::new(&mut c.std_zahlungsziel).range(0..=365).suffix(" Tage")).changed();
                 y += 26.0;
                 changed |= row(ui, &mut y, "Einheit", &mut c.std_einheit);
+                label_at(ui, pos2(o.x + 176.0, y + 10.0), "Kontenrahmen");
+                {
+                    #[allow(deprecated)]
+                    let mut cu = ui.child_ui(Rect::from_min_size(pos2(fx, y), vec2(200.0, 22.0)), egui::Layout::left_to_right(egui::Align::Center), None);
+                    let mut skr = c.kontenrahmen.min(1);
+                    egui::ComboBox::from_id_salt("std_skr").width(196.0).selected_text(crate::konten::NAMES[skr as usize]).show_ui(&mut cu, |ui| {
+                        ui.selectable_value(&mut skr, 0, "SKR 03 (Prozessgliederung)");
+                        ui.selectable_value(&mut skr, 1, "SKR 04 (Abschlussgliederung)");
+                    });
+                    if skr != c.kontenrahmen {
+                        c.kontenrahmen = skr;
+                        changed = true;
+                    }
+                }
+                label_at(ui, pos2(fx + 210.0, y + 10.0), "Konten für Kasse und FiBu-Export");
+                y += 26.0;
                 label_at(ui, pos2(o.x + 176.0, y + 10.0), "Zahlungs-");
                 label_at(ui, pos2(o.x + 176.0, y + 26.0), "bedingungen");
                 changed |= ui.put(Rect::from_min_size(pos2(fx, y), vec2(400.0, 120.0)), egui::TextEdit::multiline(&mut c.std_zahlungsbedingungen)).changed();
+                y += 130.0;
+                label_at(ui, pos2(fx, y + 10.0), "Hinweis: Die Konten des Kontenrahmens sind Vorschläge – bitte mit der Steuerberatung abstimmen.");
+                label_at(ui, pos2(fx, y + 28.0), "Bereits gebuchte Kassenbuchungen behalten ihre Kontonummer.");
             }
             4 => {
                 // like the original: heading text + running number per document type;

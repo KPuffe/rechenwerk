@@ -12,9 +12,10 @@ Ein freies Programm für Handwerk, Selbstständige und kleine Betriebe. Läuft u
 - **Überweisungs-QR-Code** (GiroCode) auf der Rechnung, ein- und ausblendbar
 - **Direkt drucken** auf jedem installierten Drucker, PDF-Export, **E-Mail-Versand** direkt aus dem Programm (SMTP) mit Rechnung und E-Rechnung im Anhang
 - **Kunden, Lieferanten, Spediteure** und **Artikel** mit Lager, Bildern, Import/Export
-- **Finanzen:** Offene Posten, Mahnungen, Wiederholungsrechnungen, Kassenbuch, Ausgaben, Umsatzstatistik, Provisionen
+- **Finanzen:** Offene Posten, Mahnungen, Wiederholungsrechnungen, Kassenbuch, Ausgaben mit Belegen, Umsatzstatistik, Provisionen, Bankkonto mit CSV-Import (z. B. Sparkasse)
 - **FiBu-Export** für die Steuerberatung: Rechnungen, Positionen, Buchungssätze (SKR 03 / SKR 04), Debitoren, Kreditoren, Zahlungszuordnungen – als Excel-Datei und CSV, für Jahr, Quartal oder einzelne Monate
 - **Datensicherung** und Wiederherstellung als ZIP
+- **Programm-Updates** direkt aus dem Programm (über die GitHub-Releases)
 - **Portabel:** komplett vom USB-Stick nutzbar, ohne Spuren auf dem PC
 
 ![Rechnung bearbeiten](docs/rechnung.png)
@@ -25,11 +26,11 @@ Die fertigen Dateien gibt es unter **[Releases](../../releases)**:
 
 | Datei | Für |
 |---|---|
-| `Rechnungswerk-Setup-1.0.0.exe` | Windows: Auswahl „Auf diesem PC installieren“ oder „Portabel nutzen“ |
-| `Rechnungswerk-1.0.0-Windows-portabel.zip` | Windows: direkt entpacken, z. B. auf einen USB-Stick |
-| `Rechnungswerk-1.0.0.dmg` | macOS 11 oder neuer (Apple Silicon und Intel) |
+| `Rechnungswerk-Setup-1.0.1.exe` | Windows: Auswahl „Auf diesem PC installieren“ oder „Portabel nutzen“ |
+| `Rechnungswerk-1.0.1-Windows-portabel.zip` | Windows: direkt entpacken, z. B. auf einen USB-Stick |
+| `Rechnungswerk-1.0.1.dmg` | macOS 11 oder neuer (Apple Silicon und Intel) |
 
-Das Programm ist nicht digital signiert. Windows zeigt deshalb beim ersten Start eventuell „Der Computer wurde durch Windows geschützt“ an (dann „Weitere Informationen“ > „Trotzdem ausführen“). Auf dem Mac beim ersten Start mit Rechtsklick > „Öffnen“ starten.
+Das Programm ist nicht digital signiert. Windows zeigt deshalb beim ersten Start eventuell „Der Computer wurde durch Windows geschützt“ an (dann „Weitere Informationen“ > „Trotzdem ausführen“). Auf dem Mac erscheint beim ersten Start „kann nicht geöffnet werden“ – dann unter *Systemeinstellungen › Datenschutz & Sicherheit* auf **„Trotzdem öffnen“** klicken (oder im Terminal `xattr -dr com.apple.quarantine /Applications/Rechnungswerk.app`).
 
 ![Einrichtung](docs/einrichtung.png)
 

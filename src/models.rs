@@ -561,6 +561,9 @@ pub struct CashEntry {
     pub kasse: String,
     #[serde(default)]
     pub konto: String,
+    /// file name of the linked receipt inside the receipt folder ("" = none)
+    #[serde(default)]
+    pub beleg: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -573,6 +576,12 @@ pub struct Expense {
     pub brutto: f64,
     pub mwst: f64,
     pub bezahlt: bool,
+    /// file name of the linked receipt inside the receipt folder ("" = none)
+    #[serde(default)]
+    pub beleg: String,
+    /// own booking account (number of the chart of accounts, "" = from the category)
+    #[serde(default)]
+    pub konto: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -603,6 +612,52 @@ pub struct Db {
     pub sicherung_erinnern: bool,
     #[serde(default = "seven")]
     pub sicherung_tage: u32,
+    /// imported bank account transactions (CSV from the bank)
+    #[serde(default)]
+    pub bank: Vec<BankTx>,
+    /// column widths of the bank account list (set by the person)
+    #[serde(default)]
+    pub bank_cols: Vec<f32>,
+    /// column widths of the lists (key = list name)
+    #[serde(default)]
+    pub col_widths: std::collections::BTreeMap<String, Vec<f32>>,
+    /// GitHub repository the program is published in ("owner/repo"), for updates
+    #[serde(default)]
+    pub update_repo: String,
+}
+
+/// One transaction of the bank account, as imported from the bank's CSV file.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+pub struct BankTx {
+    pub id: u64,
+    pub datum: NaiveDate,
+    #[serde(default)]
+    pub valuta: Option<NaiveDate>,
+    /// own account (IBAN) the transaction belongs to
+    #[serde(default)]
+    pub konto: String,
+    /// kind given by the bank, e.g. GUTSCHRIFT, LASTSCHRIFT
+    #[serde(default)]
+    pub art: String,
+    /// payer or payee
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub iban: String,
+    #[serde(default)]
+    pub zweck: String,
+    pub betrag: f64,
+    #[serde(default)]
+    pub waehrung: String,
+    /// invoice the transaction was matched with
+    #[serde(default)]
+    pub doc: Option<u64>,
+    /// expense created from this transaction
+    #[serde(default)]
+    pub ausgabe: Option<u64>,
+    /// cash book entry created from this transaction
+    #[serde(default)]
+    pub kasse: Option<u64>,
 }
 
 fn seven() -> u32 {

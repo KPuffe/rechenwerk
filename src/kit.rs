@@ -155,11 +155,12 @@ pub fn backdrop(ui: &Ui, pal: &Palette) -> Rect {
 /// Footer links at the bottom right.
 pub fn footer(ui: &mut Ui) -> Option<usize> {
     let full = ui.max_rect();
-    let items = [(Icon::Help, "Hilfe"), (Icon::Mail, "Kontakt"), (Icon::Globe, "Über dieses Programm")];
+    // (number reported back, icon, text) – 0 = help, 2 = about
+    let items = [(0usize, Icon::Help, "Hilfe"), (2usize, Icon::Globe, "Über dieses Programm")];
     let mut x = full.right() - 20.0;
     let y = full.bottom() - 15.0;
     let mut clicked = None;
-    for (i, (ic, t)) in items.iter().enumerate().rev() {
+    for (i, ic, t) in items.iter().rev() {
         let g = ui.painter().layout_no_wrap(t.to_string(), reg(12.0), TEXT);
         let w = g.size().x + 20.0;
         let r = Rect::from_min_size(pos2(x - w, y - 9.0), vec2(w, 18.0));
@@ -169,7 +170,7 @@ pub fn footer(ui: &mut Ui) -> Option<usize> {
         draw_icon(ui.painter(), Rect::from_min_size(pos2(r.left(), y - 7.0), vec2(14.0, 14.0)), *ic);
         ui.painter().text(pos2(r.left() + 19.0, y), Align2::LEFT_CENTER, *t, reg(12.0), col);
         if resp.clicked() {
-            clicked = Some(i);
+            clicked = Some(*i);
         }
         x -= w + 26.0;
     }
@@ -359,6 +360,7 @@ pub enum Icon {
     Percent,
     Fibu,
     Coin,
+    Bank,
 }
 
 fn draw_icon_faded(p: &egui::Painter, r: Rect, ic: Icon) {
@@ -617,6 +619,18 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, ic: Icon) {
             p.line_segment([at(6.0, 12.0), at(10.5, 17.0)], st(3.0, Color32::WHITE));
             p.line_segment([at(10.5, 17.0), at(18.0, 7.0)], st(3.0, Color32::WHITE));
         }
+        Icon::Bank => {
+            let stone = Color32::from_rgb(150, 160, 178);
+            let dstone = Color32::from_rgb(95, 105, 125);
+            p.add(egui::Shape::convex_polygon(vec![at(12.0, 2.0), at(22.5, 8.0), at(1.5, 8.0)], dstone, Stroke::NONE));
+            p.rect_filled(rr(2.5, 8.0, 19.0, 2.0), 0.0, stone);
+            for x in [4.5, 9.0, 13.5, 18.0] {
+                p.rect_filled(rr(x, 10.5, 2.0, 8.0), 0.0, stone);
+            }
+            p.rect_filled(rr(2.0, 19.0, 20.0, 1.6), 0.0, stone);
+            p.rect_filled(rr(1.0, 20.8, 22.0, 1.6), 0.0, dstone);
+            p.circle_filled(at(12.0, 5.8), 1.4 * u, Color32::from_rgb(240, 196, 60));
+        }
         Icon::Building => {
             p.rect_filled(rr(4.0, 2.0, 10.0, 20.0), 0.0, Color32::from_rgb(110, 150, 200));
             p.rect_filled(rr(12.0, 10.0, 10.0, 12.0), 0.0, Color32::from_rgb(150, 185, 225));
@@ -696,7 +710,19 @@ pub struct TableOut {
     pub header: Option<usize>,
 }
 
+/// Column widths the person has set, for all lists (kept in the egui memory, saved by the app).
+pub type ColWidths = std::collections::BTreeMap<String, Vec<f32>>;
+pub fn colw_key() -> egui::Id {
+    egui::Id::new("rw_col_widths")
+}
+/// Set when a width changed and should be written to the data file.
+pub fn colw_save_key() -> egui::Id {
+    egui::Id::new("rw_col_widths_save")
+}
+
 /// Draws a white list area with column headers. Column titled "Status" shows a coloured dot.
+/// The dividers in the header can be dragged to change a column's width (double click fits the
+/// column to its text); the list scrolls sideways when the columns are wider than the area.
 pub fn table(
     ui: &mut Ui,
     area: Rect,
@@ -722,34 +748,98 @@ pub fn table(
         p.rect_filled(hdr, Rounding { nw: 5.0, ne: 5.0, sw: 0.0, se: 0.0 }, pal.header);
         p.line_segment([hdr.left_bottom(), hdr.right_bottom()], Stroke::new(1.0, pal.card_border));
     }
-    let mut x = hdr.left() + 4.0;
-    for (ci, c) in cols.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, hdr.top()), vec2(c.w, header_h));
-        let resp = ui.allocate_rect(r.intersect(hdr), Sense::click());
-        if resp.clicked() {
-            out.header = Some(ci);
+    // widths: the person's own, else the standard ones
+    let stored: Vec<f32> = ui.data(|d| d.get_temp::<ColWidths>(colw_key()).and_then(|m| m.get(id).cloned())).unwrap_or_default();
+    let mut widths: Vec<f32> = cols.iter().enumerate().map(|(i, c)| stored.get(i).copied().filter(|w| *w >= 20.0).unwrap_or(c.w)).collect();
+    let off_id = egui::Id::new(("table_xoff", id));
+    let xoff: f32 = ui.data(|d| d.get_temp(off_id)).unwrap_or(0.0);
+    let text_w = |ui: &Ui, s: &str| ui.fonts(|f| f.layout_no_wrap(s.to_string(), reg(12.0), TEXT).size().x);
+    let fit = |ui: &Ui, ci: usize| -> f32 {
+        let mut m = text_w(ui, cols[ci].title) + 18.0;
+        if cols[ci].title == "Status" {
+            return m.max(46.0);
         }
-        if resp.hovered() {
-            p.rect_filled(r.intersect(hdr), 0.0, lerp(pal.header, pal.sel_fill, 0.6));
+        for r in 0..nrows.min(5000) {
+            m = m.max(text_w(ui, &cell(r, ci)) + 16.0);
         }
-        let pc = p.with_clip_rect(r.intersect(hdr));
+        m.clamp(40.0, 900.0)
+    };
+    let mut changed = false;
+    let mut save = false;
+    let hp = p.with_clip_rect(hdr);
+    let mut x = hdr.left() + 4.0 - xoff;
+    for ci in 0..cols.len() {
+        let c = &cols[ci];
+        let r = Rect::from_min_size(pos2(x, hdr.top()), vec2(widths[ci], header_h));
+        let vis = r.intersect(hdr);
+        if vis.width() > 1.0 {
+            let resp = ui.allocate_rect(vis, Sense::click());
+            if resp.clicked() {
+                out.header = Some(ci);
+            }
+            if resp.hovered() {
+                hp.rect_filled(vis, 0.0, lerp(pal.header, pal.sel_fill, 0.6));
+            }
+        }
+        let pc = hp.with_clip_rect(vis);
         if c.right {
             pc.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, c.title, if pal.classic { reg(12.0) } else { bold(12.0) }, TEXT);
         } else {
             pc.text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, c.title, if pal.classic { reg(12.0) } else { bold(12.0) }, TEXT);
         }
-        x += c.w;
+        // divider at the right edge of the column
+        let dx = r.right();
+        if dx > hdr.left() + 4.0 && dx < hdr.right() - 2.0 {
+            let dr = Rect::from_center_size(pos2(dx, hdr.center().y), vec2(9.0, header_h));
+            let resp = ui
+                .interact(dr, ui.id().with(("col_div", id, ci)), Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text("Ziehen ändert die Spaltenbreite · Doppelklick passt sie an den Text an");
+            let active = resp.hovered() || resp.dragged();
+            hp.line_segment(
+                [pos2(dx, hdr.top() + 6.0), pos2(dx, hdr.bottom() - 6.0)],
+                Stroke::new(if active { 2.0 } else { 1.0 }, if active { pal.accent } else { lerp(pal.header, pal.card_border, 0.9) }),
+            );
+            if resp.dragged() {
+                widths[ci] = (widths[ci] + resp.drag_delta().x).max(24.0);
+                changed = true;
+            }
+            if resp.drag_stopped() {
+                save = true;
+            }
+            if resp.double_clicked() {
+                widths[ci] = fit(ui, ci);
+                changed = true;
+                save = true;
+            }
+        }
+        x += widths[ci];
     }
+    if changed {
+        ui.data_mut(|d| {
+            let m = d.get_temp_mut_or_default::<ColWidths>(colw_key());
+            m.insert(id.to_string(), widths.clone());
+        });
+    }
+    if save {
+        ui.data_mut(|d| d.insert_temp(colw_save_key(), true));
+    }
+    let total: f32 = widths.iter().sum::<f32>() + 8.0;
     let body = Rect::from_min_max(pos2(area.left() + 1.0, hdr.bottom()), area.max - vec2(1.0, 1.0));
+    #[allow(deprecated)]
     let mut child = ui.child_ui(body, egui::Layout::top_down(egui::Align::Min), None);
     child.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
+    let row_w = (body.width() - 14.0).max(total);
+    let so = egui::ScrollArea::both()
         .id_salt(id)
         .auto_shrink([false, false])
         .show_rows(&mut child, row_h, nrows, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if nrows == 0 {
+                ui.allocate_exact_size(vec2(row_w, 1.0), Sense::hover());
+            }
             for i in range {
-                let (r, resp) = ui.allocate_exact_size(vec2(body.width() - 14.0, row_h), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
                 let pr = ui.painter().clone();
                 let bg = if Some(i) == selected {
                     pal.sel_row
@@ -763,21 +853,29 @@ pub fn table(
                 pr.rect_filled(r, 0.0, bg);
                 pr.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, if pal.classic { Color32::from_rgb(222, 222, 222) } else { Color32::from_rgb(238, 241, 245) }));
                 let mut x = r.left() + 4.0;
+                let mut hidden: Option<String> = None;
+                let hover_x = resp.hover_pos().map(|p| p.x);
                 for (ci, c) in cols.iter().enumerate() {
-                    let cr = Rect::from_min_size(pos2(x, r.top()), vec2(c.w, row_h));
+                    let cr = Rect::from_min_size(pos2(x, r.top()), vec2(widths[ci], row_h));
                     if c.title == "Status" {
                         status_dot(&pr, pos2(cr.left() + 16.0, cr.center().y), status(i));
                     } else {
                         let t = cell(i, ci);
-                        let pc = pr.with_clip_rect(cr.shrink2(vec2(1.0, 0.0)).intersect(r));
-                        if c.right {
-                            pc.text(pos2(cr.right() - 6.0, cr.center().y), Align2::RIGHT_CENTER, t, reg(12.0), TEXT);
-                        } else {
-                            pc.text(pos2(cr.left() + 4.0, cr.center().y), Align2::LEFT_CENTER, t, reg(12.0), TEXT);
+                        let pc = pr.with_clip_rect(cr.shrink2(vec2(1.0, 0.0)).intersect(r).intersect(pr.clip_rect()));
+                        let g = pc.layout_no_wrap(t.clone(), reg(12.0), TEXT);
+                        let tw = g.size().x;
+                        let pos = if c.right { pos2(cr.right() - 6.0 - tw, cr.center().y - g.size().y / 2.0) } else { pos2(cr.left() + 4.0, cr.center().y - g.size().y / 2.0) };
+                        pc.galley(pos, g, TEXT);
+                        if tw + 8.0 > cr.width() && hover_x.map(|h| h >= cr.left() && h < cr.right()).unwrap_or(false) {
+                            hidden = Some(t);
                         }
                     }
-                    x += c.w;
+                    x += widths[ci];
                 }
+                let resp = match hidden {
+                    Some(h) => resp.on_hover_text(h),
+                    None => resp,
+                };
                 if resp.clicked() {
                     out.clicked = Some(i);
                 }
@@ -786,6 +884,11 @@ pub fn table(
                 }
             }
         });
+    let new_off = so.state.offset.x;
+    if (new_off - xoff).abs() > 0.1 {
+        ui.data_mut(|d| d.insert_temp(off_id, new_off));
+        ui.ctx().request_repaint();
+    }
     out
 }
 

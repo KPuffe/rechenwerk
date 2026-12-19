@@ -24,8 +24,8 @@ impl App {
         if bar_item(ui, o + vec2(510.0, 14.0), Icon::Backup, "Daten sichern\nund wiederherstellen").clicked() {
             self.go(Screen::Backup);
         }
-        if bar_item(ui, o + vec2(680.0, 14.0), Icon::Lock, "Zusatzmodule\n& Upgrades").clicked() {
-            self.show_modules = true;
+        if bar_item(ui, o + vec2(680.0, 14.0), Icon::Import, "Programm-\nUpdates").on_hover_text("Nach einer neueren Version suchen und das Programm aktualisieren").clicked() {
+            self.upd.open = true;
         }
 
         // --- small buttons on the left
@@ -124,7 +124,7 @@ impl App {
         section_title(ui, o + vec2(264.0, 416.0), Some(Icon::Coin), "Finanzen", &pal, 29.0);
         let open_n = self.db.documents.iter().filter(|d| d.is_open_invoice()).count();
         let overdue_n = self.db.documents.iter().filter(|d| d.overdue()).count();
-        let items: [(Icon, &str, Screen); 8] = [
+        let items: [(Icon, &str, Screen); 9] = [
             (Icon::Coins, "Offene Posten", Screen::OpenItems),
             (Icon::BinderRed, "Mahnungen", Screen::Dunning),
             (Icon::Clock, "Wiederholungen", Screen::Recurring),
@@ -133,11 +133,19 @@ impl App {
             (Icon::BinderYellow, "Ausgaben", Screen::Expenses),
             (Icon::Person, "Provisionen", Screen::Commissions),
             (Icon::Fibu, "FiBu Schnittstelle", Screen::Fibu),
+            (Icon::Bank, "Bankkonto", Screen::Start),
         ];
         for (i, (ic, label, scr)) in items.iter().enumerate() {
             let x = if i % 2 == 0 { 262.0 } else { 432.0 };
-            let y = 458.0 + (i / 2) as f32 * 55.0;
-            if button(ui, at(x, y, 154.0, 40.0), Some(*ic), label, false).clicked() {
+            let y = 458.0 + (i / 2) as f32 * 50.0;
+            let resp = button(ui, at(x, y, 154.0, 40.0), Some(*ic), label, false);
+            if *ic == Icon::Bank {
+                let resp = resp.on_hover_text("Kontoumsätze (CSV der Bank) importieren und in eigenem Fenster mit Rechnungen und offenen Posten abgleichen");
+                if resp.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.open_bank(&ctx);
+                }
+            } else if resp.clicked() {
                 self.go(*scr);
             }
         }
@@ -160,10 +168,7 @@ impl App {
         }
         ui.painter().text(pill.center(), Align2::CENTER_CENTER, crate::APP_NAME, bold(21.0), Color32::WHITE);
         let sub = if pal.classic { Color32::from_rgba_unmultiplied(225, 232, 245, 200) } else { Color32::from_rgb(100, 116, 139) };
-        ui.painter().text(pos2(wm.x, pill.bottom() + 22.0), Align2::LEFT_CENTER, "2026 PREMIUM", bold(26.0), sub);
-        for k in 0..3 {
-            ui.painter().text(pos2(wm.x + 190.0 + k as f32 * 18.0, pill.bottom() + 2.0), Align2::CENTER_CENTER, "★", reg(18.0), Color32::from_rgb(240, 190, 60));
-        }
+        ui.painter().text(pos2(wm.x, pill.bottom() + 22.0), Align2::LEFT_CENTER, "2026", bold(26.0), sub);
 
         // --- company logo bottom-right
         let lr = Rect::from_min_size(pos2(full.right() - 272.0, full.bottom() - 250.0), vec2(252.0, 200.0));

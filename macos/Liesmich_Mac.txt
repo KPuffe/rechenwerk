@@ -3,8 +3,13 @@ Rechnungswerk für macOS
 
 Auf dem Mac installieren:
   "Rechnungswerk.app" auf "Programme" ziehen.
-  Beim ersten Start: Rechtsklick auf Rechnungswerk > "Öffnen" > "Öffnen"
-  (macOS fragt einmal nach, weil das Programm nicht bei Apple registriert ist).
+  Beim ersten Start meldet macOS "kann nicht geöffnet werden", weil das Programm nicht
+  bei Apple registriert ist. So geben Sie es einmalig frei:
+    - Meldung mit "OK" schließen.
+    - Systemeinstellungen > Datenschutz & Sicherheit > ganz nach unten scrollen >
+      bei "Rechnungswerk wurde blockiert" auf "Trotzdem öffnen" klicken, mit Passwort bestätigen.
+    (macOS 14 und älter: alternativ Rechtsklick auf Rechnungswerk > "Öffnen" > "Öffnen".)
+  Oder im Terminal:  xattr -dr com.apple.quarantine /Applications/Rechnungswerk.app
   Daten:      ~/Library/Application Support/Rechnungswerk
   Dokumente:  ~/Dokumente/Rechnungswerk
 
